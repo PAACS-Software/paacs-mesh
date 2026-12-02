@@ -60,9 +60,9 @@ struct Section {
     std::vector<std::array<Index, 4>> quads;
     std::vector<std::array<Index, 2>> edges; // outer CCW, inner CW
 };
-Section section(std::uint32_t n, std::uint32_t m, double inner) {
+Section section(std::uint32_t n, std::uint32_t m, std::uint64_t perimeter, double inner,
+                std::span<const double> radialFractions) {
     Section s;
-    const std::uint64_t perimeter = 4ULL * n;
     const bool hollow = inner > 0;
     const auto coreNodes = hollow ? perimeter : (n + 1ULL) * (n + 1ULL);
     s.points.resize(coreNodes + perimeter * m);
@@ -103,7 +103,7 @@ Section section(std::uint32_t n, std::uint32_t m, double inner) {
         }
         const Vec2 first = s.points[ring0(k)];
         for (std::uint32_t j = 1; j <= m; ++j) {
-            const double t = double(j) / m;
+            const double t = radialFractions.empty() ? double(j) / m : radialFractions[j];
             const auto id = ring(j, k);
             s.points[id] = first * (1 - t) + outer * t;
             if (j == m)
@@ -265,6 +265,12 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                 (o.circularStrategy != PrimitiveCircularStrategy::Uniform ||
                  (circular && !hollow && o.elements != PrimitiveElements::HexDominant)),
             PrimitiveReason::InvalidRequest);
+        require(!o.annularHex || (s.kind == PrimitiveKind::Tube &&
+                o.elements == PrimitiveElements::HexDominant && !o.sizeProfile &&
+                (o.annularHex->circumferentialSegments == 0 ||
+                 (o.annularHex->circumferentialSegments >= 8 &&
+                  o.annularHex->circumferentialSegments <= 1'000'000)) &&
+                o.annularHex->radialLayers <= 1'000'000), PrimitiveReason::InvalidRequest);
         if (o.sizeProfile || !o.axialPositions.empty()) {
             require((s.kind == PrimitiveKind::Cylinder || s.kind == PrimitiveKind::Tube) &&
                         (!o.sizeProfile || o.axialPositions.empty()),
@@ -294,14 +300,29 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
         }
         if (o.elements != PrimitiveElements::HexDominant)
             return primitive_detail::tetrahedra(s, o, destination);
-        out.radialLayers = count((hollow ? s.radius - s.innerRadius : .5 * rmax) / o.targetSize);
+        out.radialLayers = o.annularHex && o.annularHex->radialLayers
+            ? o.annularHex->radialLayers
+            : count((hollow ? s.radius - s.innerRadius : .5 * rmax) / o.targetSize);
+        StructuredAxisDistribution radial;
+        double minimumRadialFraction = 1.0 / out.radialLayers;
+        if (o.annularHex) {
+            const auto radialNodes = static_cast<std::uint64_t>(out.radialLayers) + 1;
+            require(radialNodes <= o.maximumNodes &&
+                    radialNodes <= o.maximumWorkingBytes / sizeof(double), PrimitiveReason::WorkingBudget);
+            radial = buildStructuredAxisDistribution(out.radialLayers, o.annularHex->radialGrowth);
+            require(radial.reason != StructuredGrowthReason::AllocationFailed, PrimitiveReason::AllocationFailed);
+            require(radial.valid, PrimitiveReason::InvalidRequest);
+            minimumRadialFraction = radial.minimumCellFraction;
+        }
         const double requestedTolerance =
             o.maximumChordError > 0 ? o.maximumChordError : .0025 * rmax;
         // A globally small sagitta can still swallow a thin wall. Keep the
         // combined angular error below a quarter of one radial layer.
         const double tolerance =
             hollow
-                ? std::min(requestedTolerance, (s.radius - s.innerRadius) / (4 * out.radialLayers))
+                ? std::min(requestedTolerance, o.annularHex
+                    ? (s.radius - s.innerRadius) * minimumRadialFraction / 4
+                    : (s.radius - s.innerRadius) / (4 * out.radialLayers))
                 : requestedTolerance;
         const double minorTolerance = circular ? tolerance * .5 : tolerance;
         // sagitta = 2*r*sin(angle/4)^2; asin avoids cancellation for tiny errors.
@@ -313,8 +334,15 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
         // refining before allocation, rather than only rejecting afterward.
         const double volumeAngle = std::sqrt(6 * o.maximumRelativeVolumeError / (circular ? 2 : 1));
         const double minorAngle = std::min(maxAngle(rmax, minorTolerance), volumeAngle);
-        out.segmentsPerQuarter =
-            count(std::max(pi * rmax / (2 * o.targetSize), pi / (2 * minorAngle)), 2);
+        if (o.annularHex && o.annularHex->circumferentialSegments) {
+            out.circumferentialSegments = o.annularHex->circumferentialSegments;
+            if (out.circumferentialSegments % 4 == 0)
+                out.segmentsPerQuarter = out.circumferentialSegments / 4;
+        } else {
+            out.segmentsPerQuarter =
+                count(std::max(pi * rmax / (2 * o.targetSize), pi / (2 * minorAngle)), 2);
+            out.circumferentialSegments = 4 * out.segmentsPerQuarter;
+        }
         out.sweepLayers =
             circular
                 ? count(
@@ -325,7 +353,7 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
             : !o.axialPositions.empty() ? static_cast<std::uint32_t>(o.axialPositions.size() - 1)
                                         : count(std::hypot(s.height, r1 - s.radius) / o.targetSize);
         const std::uint64_t n = out.segmentsPerQuarter, m = out.radialLayers, l = out.sweepLayers,
-                            p = 4 * n;
+                            p = out.circumferentialSegments;
         const auto sectionNodes = add(hollow ? p : mul(n + 1, n + 1), mul(p, m));
         const auto sectionCells = add(hollow ? 0 : mul(n, n), mul(p, m));
         const auto boundaryEdges = mul(p, hollow ? 2 : 1);
@@ -362,11 +390,12 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                             add(mul(boundaryEdges, 2 * sizeof(Index)),
                                 add(mul(planes, sizeof(Vec2)),
                                     mul((volumes + chunkSize - 1) / chunkSize, sizeof(Metrics))))));
+        out.plannedWorkingBytes = add(out.plannedWorkingBytes, mul(radial.boundaries.size(), sizeof(double)));
         require(faceUses <= o.auditLimits.maximumFaceUses &&
                     auditBytes <= o.auditLimits.maximumTemporaryBytes &&
                     out.plannedWorkingBytes <= o.maximumWorkingBytes,
                 PrimitiveReason::WorkingBudget);
-        const double minorStep = pi / (2 * n);
+        const double minorStep = o.annularHex ? 2 * pi / static_cast<double>(p) : pi / (2 * n);
         out.chordErrorBound = 2 * rmax * std::pow(std::sin(minorStep / 4), 2);
         if (circular)
             out.chordErrorBound +=
@@ -390,8 +419,8 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
         mesh::Mesh local;
         const auto generationBegin = Clock::now();
         {
-            const Section a = section(out.segmentsPerQuarter, out.radialLayers,
-                                      hollow ? s.innerRadius / s.radius : 0);
+            const Section a = section(out.segmentsPerQuarter, out.radialLayers, p,
+                                      hollow ? s.innerRadius / s.radius : 0, radial.boundaries);
             std::vector<Vec2> trig(planes);
             if (circular)
                 for (std::uint64_t k = 0; k < planes; ++k)

@@ -17,7 +17,9 @@ is unchanged from v0.10. No ABI-dependent structures are dumped to disk.
 A cell record is type uint8, three zero reserved bytes, classification dim/tag
 int32, followed by signed int64 node indices. Node count is derived from type:
 Line2=0 (2), Line3=1 (3), Tri3=2 (3), Tri6=3 (6), Quad4=4 (4), Tet4=5 (4),
-Tet10=6 (10), Prism6=7 (6), Hex8=8 (8), Pyramid5=9 (5).
+Tet10=6 (10), Prism6=7 (6), Hex8=8 (8), Pyramid5=9 (5), Quad9=10 (9),
+Hex27=11 (27). Quad9 and Hex27 use VTK node order. Archives with these
+element types require a reader that recognizes their codes.
 
 Exact length is `40 + 32*nodes + 12*cells + 8*connectivity`. Extra bytes,
 nonzero reserved fields, non-finite coordinates, classifications outside

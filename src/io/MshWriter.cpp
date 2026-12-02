@@ -5,8 +5,11 @@
 
 #include "paacs/topo/ElementTraits.hpp"
 #include "paacs/algo/Meshers.hpp"
+#include "AtomicMeshOutput.hpp"
 
-#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -31,9 +34,9 @@ static int mshType(mesh::CellType t) {
 // MSH 4.1 ASCII. Nodes and elements are grouped into entity blocks by
 // their (dim, tag) classification - this is what makes physical-group /
 // boundary-condition workflows possible downstream.
-void writeMsh(const Mesh& m, const std::string& path) {
-    std::ofstream os(path);
-    if (!os) throw std::runtime_error("cannot open " + path);
+static void serializeMsh(const Mesh& m, std::ostream& os) {
+    os.imbue(std::locale::classic());
+    os << std::setprecision(std::numeric_limits<double>::max_digits10);
 
     // Group nodes and cells by classification.
     std::map<std::pair<int, int>, std::vector<Index>> nodeBlocks;
@@ -95,12 +98,35 @@ void writeMsh(const Mesh& m, const std::string& path) {
             os << etag++;
             const auto& c = m.cell(ci);
             const Index* v = m.cellNodes(ci);
-            for (int k = 0; k < mesh::nodesPerCell(c.type); ++k)
-                os << ' ' << (v[k] + 1);
+            if (c.type == CellType::Hex27) {
+                // MSH numbers edges/faces in a different order from VTK.
+                constexpr std::array<int, 27> vtkToMsh{
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 16, 9, 17, 10, 18, 19,
+                    12, 15, 13, 14, 24, 22, 20, 21, 23, 25, 26};
+                for (int k : vtkToMsh)
+                    os << ' ' << (v[k] + 1);
+            } else if (c.type == CellType::Tet10) {
+                constexpr std::array<int, 10> vtkToMsh{0, 1, 2, 3, 4, 5, 6, 7, 9, 8};
+                for (int k : vtkToMsh)
+                    os << ' ' << (v[k] + 1);
+            } else {
+                for (int k = 0; k < mesh::nodesPerCell(c.type); ++k)
+                    os << ' ' << (v[k] + 1);
+            }
             os << '\n';
         }
     }
     os << "$EndElements\n";
+}
+
+void writeMshFile(const Mesh& m, const std::filesystem::path& path) {
+    detail::writeAtomicMeshFile(path, "MSH", [&](std::ostream& stream) {
+        serializeMsh(m, stream);
+    });
+}
+
+void writeMsh(const Mesh& m, const std::string& path) {
+    writeMshFile(m, std::filesystem::path(path));
 }
 
 } // namespace paacs::io

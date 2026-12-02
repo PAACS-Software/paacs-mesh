@@ -19,7 +19,9 @@
 #include "OcctContactComponents.hpp"
 #include "OcctNativeSweep.hpp"
 #include "OcctPairedShell.hpp"
+#include "OcctPrimitiveRecognition.hpp"
 #include "paacs/bnd/TetFacetGeometry.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -102,6 +104,133 @@ struct Recognition {
     std::map<int,int> faces; // Primitive face identity -> imported face identity.
     bool analytic = false;
 };
+
+void validateHexRequest(const NativeCadMeshOptions& options) {
+    const auto& h = *options.hex;
+    need(h.method == CadHexMethod::Mapped || h.method == CadHexMethod::Swept,
+         NativeCadMeshReason::InvalidRequest);
+    need(!h.curved || (h.method == CadHexMethod::Swept && h.quadratic),
+         NativeCadMeshReason::UnsupportedControl);
+    need(h.sourceFaceTag >= -1 && h.targetFaceTag >= -1 &&
+         (h.sourceFaceTag < 0 || h.sourceFaceTag != h.targetFaceTag) &&
+         h.maximumAdjacentRatio >= 1 && finite(h.maximumAdjacentRatio) &&
+         std::all_of(h.endToStartRatios.begin(), h.endToStartRatios.end(),
+                     [](double ratio) { return ratio > 0 && finite(ratio); }) &&
+         std::all_of(h.divisions.begin(), h.divisions.end(),
+                     [](std::uint32_t count) { return count <= 1'000'000; }),
+         NativeCadMeshReason::InvalidRequest);
+    need(!options.useSpatialSizing && !options.useAdvancingInteriorFront.has_value() &&
+         options.sizeBoxes.empty() && options.faceSizes.empty() &&
+         !options.geometry.spatialField && options.geometry.bodyControls.empty() &&
+         options.geometry.strategy == algo::GeometryStrategy::Auto &&
+         options.geometry.maximumElementSizeRatio == 0 && options.geometry.warningElementSizeRatio == 0 &&
+         options.minimumSize == 0 && !options.geometry.usePlanarSurfaceRecovery &&
+         options.recoveryMode == NativeCadRecoveryMode::Standard &&
+         !options.allowCentroidsWithinChordTolerance && !options.optimizeProfileInterior &&
+         !options.useLongitudinalRecovery && !options.deferDiscardedNativeFacetChecks &&
+         !options.useNativeKernelAdmission && !options.useLocalPartitionRecovery &&
+         !options.useAdaptiveTetRecovery && !options.useLiveMaterialRecovery &&
+         !options.improveNativeTetQuality && !options.improveNativeSurfaceSpacing &&
+         !options.useRegularSurfaceFront && !options.improveRegularMeshQuality.has_value() &&
+         !options.curvaturePointsPerTurn && !options.useTrimmedRayWitnesses &&
+         !options.useThinRegionOrdering && !options.useLocalDelaunayRefinement &&
+         !options.initialTopologyQuality.has_value() && !options.allowNativeSourceFallback &&
+         !options.recoverBoundaryBeforeInteriorSites &&
+         (h.method != CadHexMethod::Swept || h.endToStartRatios[1] == 1),
+         NativeCadMeshReason::UnsupportedControl);
+}
+
+std::vector<double> configureAnnularHex(const Recognition& recognized,
+    const NativeCadMeshOptions& options, algo::PrimitiveMeshingOptions& primitive,
+    NativeCadHexReport& report) {
+    const auto& control = *options.hex;
+    need(recognized.analytic && recognized.shape.kind == algo::PrimitiveKind::Tube &&
+         recognized.faces.contains(2) && recognized.faces.contains(3),
+         NativeCadMeshReason::UnsupportedBody);
+    const int first = recognized.faces.at(2), last = recognized.faces.at(3);
+    const bool reversed = control.sourceFaceTag == last || control.targetFaceTag == first;
+    report.sourceFaceTag = reversed ? last : first;
+    report.targetFaceTag = reversed ? first : last;
+    need((control.sourceFaceTag < 0 || control.sourceFaceTag == report.sourceFaceTag) &&
+         (control.targetFaceTag < 0 || control.targetFaceTag == report.targetFaceTag),
+         NativeCadMeshReason::UnsupportedControl);
+
+    using Mode = algo::StructuredAxisGrowthMode;
+    primitive.annularHex = algo::PrimitiveAnnularHexControl{
+        control.divisions[0], control.divisions[1],
+        {Mode::EndToStartCellWidthRatio, control.endToStartRatios[0], control.maximumAdjacentRatio}};
+    primitive.maximumAxialGrowth = control.maximumAdjacentRatio;
+    const double count = control.divisions[2] ? static_cast<double>(control.divisions[2]) :
+        std::ceil(recognized.shape.height / primitive.targetSize);
+    need(count >= 1 && count <= 1'000'000, NativeCadMeshReason::BudgetExceeded);
+    const auto cells = static_cast<std::uint32_t>(count);
+    need(static_cast<std::uint64_t>(cells) + 1 <= primitive.maximumNodes &&
+         static_cast<std::uint64_t>(cells) + 1 <= primitive.maximumWorkingBytes / (2 * sizeof(double)),
+         NativeCadMeshReason::BudgetExceeded);
+    const algo::StructuredAxisGrowth growth{
+        Mode::EndToStartCellWidthRatio, control.endToStartRatios[2], control.maximumAdjacentRatio};
+    auto positions = algo::buildStructuredAxisDistribution(cells, growth);
+    need(positions.reason != algo::StructuredGrowthReason::AllocationFailed,
+         NativeCadMeshReason::AllocationFailed);
+    need(positions.valid, NativeCadMeshReason::UnsupportedControl);
+    if (reversed) {
+        std::reverse(positions.boundaries.begin(), positions.boundaries.end());
+        for (double& value : positions.boundaries) value = 1 - value;
+    }
+    for (double& value : positions.boundaries) value *= recognized.shape.height;
+    return std::move(positions.boundaries);
+}
+
+NativeCadMeshReason hexElevationFailure(algo::Hex27Reason reason) {
+    switch (reason) {
+    case algo::Hex27Reason::BudgetExceeded: return NativeCadMeshReason::BudgetExceeded;
+    case algo::Hex27Reason::Cancelled: return NativeCadMeshReason::Cancelled;
+    case algo::Hex27Reason::AllocationFailed: return NativeCadMeshReason::AllocationFailed;
+    case algo::Hex27Reason::UncertifiedJacobian: return NativeCadMeshReason::GeometryError;
+    default: return NativeCadMeshReason::MeshingFailed;
+    }
+}
+
+double curvedHexBoundaryError(const OcctModel& model, const mesh::Mesh& value,
+                              double tolerance, Work& work) {
+    double error = 0;
+    const auto& reference = topo::traits(topo::ElementType::Quad9);
+    for (Index i = 0; i < value.cellCount(); ++i) {
+        work.tick();
+        const auto& face = value.cell(i);
+        if (face.type != mesh::CellType::Quad9) continue;
+        const auto* nodes = value.cellNodes(i);
+        auto check = [&](Vec3 sample) {
+            work.tick();
+            Vec3 projection;
+            need(closestPointOnOcctFace(model, face.onEntity.tag, sample, projection),
+                 NativeCadMeshReason::GeometryError);
+            const double distance = (sample - projection).norm();
+            need(finite(distance) && distance <= tolerance, NativeCadMeshReason::GeometryError);
+            error = std::max(error, distance);
+        };
+        for (std::size_t j = 4; j < 9; ++j) check(value.node(nodes[j]));
+        constexpr std::array<std::array<double, 2>, 4> samples{{
+            {.25, .5}, {.75, .5}, {.5, .25}, {.5, .75}}};
+        auto shape = [](double t) {
+            return std::array{(2 * t - 1) * (t - 1), 4 * t * (1 - t), t * (2 * t - 1)};
+        };
+        for (const auto& t : samples) {
+            const auto u = shape(t[0]), v = shape(t[1]);
+            const auto origin = value.node(nodes[0]);
+            Vec3 delta{};
+            for (std::size_t j = 0; j < reference.nodeCount; ++j) {
+                const auto p = reference.refCoords[j];
+                const auto weight = u[static_cast<std::size_t>(p.x + 1)] *
+                                    v[static_cast<std::size_t>(p.y + 1)];
+                delta = delta + (value.node(nodes[j]) - origin) * weight;
+            }
+            check(origin + delta);
+        }
+    }
+    return error;
+}
+
 Recognition recognize(const OcctModel& m,const View& v,double relativeTolerance,Work* budget=nullptr) {
     if(budget)budget->tick(v.fs.size()+v.es.size()+v.vs.size()+1);
     Recognition r;
@@ -358,6 +487,108 @@ void checkBoxContactFailure(detail::OcctBoxContactReason reason) {
     if(reason==detail::OcctBoxContactReason::AllocationFailed)throw Stop{NativeCadMeshReason::AllocationFailed};
     if(reason==detail::OcctBoxContactReason::SourceChanged||reason==detail::OcctBoxContactReason::InternalError)throw Stop{NativeCadMeshReason::InternalError};
 }
+
+void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& ranges,
+                            double nativeArea, NativeCadHexReport& report, Work& work) {
+    need(ranges.size() == 2 && nativeArea > 0 && finite(nativeArea),
+         NativeCadMeshReason::UnresolvedBodyInterface);
+    using PointKey = std::array<double, 3>;
+    using QuadKey = std::array<PointKey, 4>;
+    auto key = [&](const Index* nodes) {
+        QuadKey result{};
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            const Vec3 p = mesh.node(nodes[i]);
+            result[i] = {p.x, p.y, p.z};
+        }
+        return result;
+    };
+    const auto nodes = static_cast<std::uint64_t>(mesh.nodeCount());
+    const auto cells = static_cast<std::uint64_t>(mesh.cellCount());
+    constexpr auto bytesPerNode = 2 * sizeof(Index);
+    const auto memory = work.o.maximumPrimitiveWorkingBytes;
+    need(nodes <= memory / bytesPerNode && cells <= memory - nodes * bytesPerNode,
+         NativeCadMeshReason::BudgetExceeded);
+    auto remaining = memory - nodes * bytesPerNode - cells;
+    constexpr auto entryBytes = sizeof(std::pair<const QuadKey, Index>) + 4 * sizeof(void*);
+    std::map<QuadKey, Index> faces;
+    for (Index i = ranges[0].begin; i < ranges[0].end; ++i) {
+        work.tick();
+        if (mesh.cell(i).type != mesh::CellType::Quad4) continue;
+        auto sorted = key(mesh.cellNodes(i));
+        std::sort(sorted.begin(), sorted.end());
+        need(remaining >= entryBytes, NativeCadMeshReason::BudgetExceeded);
+        remaining -= entryBytes;
+        need(faces.emplace(sorted, i).second, NativeCadMeshReason::UnresolvedBodyInterface);
+    }
+    std::vector<Index> partners(static_cast<std::size_t>(nodes), kInvalidIndex);
+    std::vector<Index> remap(static_cast<std::size_t>(nodes), kInvalidIndex);
+    std::vector<bool> discard(static_cast<std::size_t>(cells));
+    auto& tags = report.interfaceFaceTags;
+    double area = 0;
+    for (Index i = ranges[1].begin; i < ranges[1].end; ++i) {
+        work.tick();
+        const auto& face = mesh.cell(i);
+        if (face.type != mesh::CellType::Quad4) continue;
+        const auto* right = mesh.cellNodes(i);
+        const auto ordered = key(right);
+        auto sorted = ordered;
+        std::sort(sorted.begin(), sorted.end());
+        const auto match = faces.find(sorted);
+        if (match == faces.end()) continue;
+        const auto leftCell = match->second;
+        const auto* left = mesh.cellNodes(leftCell);
+        const auto reference = key(left);
+        const auto start = static_cast<std::size_t>(
+            std::find(reference.begin(), reference.end(), ordered[0]) - reference.begin());
+        need(start < 4 && !discard[static_cast<std::size_t>(leftCell)],
+             NativeCadMeshReason::UnresolvedBodyInterface);
+        const std::array pair{mesh.cell(leftCell).onEntity.tag, face.onEntity.tag};
+        if (!report.interfaceQuads) tags = pair;
+        need(tags == pair, NativeCadMeshReason::UnresolvedBodyInterface);
+        for (std::size_t k = 0; k < ordered.size(); ++k) {
+            const auto j = (start + 4 - k) % 4;
+            auto& alias = partners[static_cast<std::size_t>(right[k])];
+            need(ordered[k] == reference[j] && (alias == kInvalidIndex || alias == left[j]),
+                 NativeCadMeshReason::UnresolvedBodyInterface);
+            alias = left[j];
+        }
+        const auto a = mesh.node(right[0]);
+        const auto b = mesh.node(right[1]);
+        const auto c = mesh.node(right[2]);
+        const auto d = mesh.node(right[3]);
+        area += 0.5 * ((b - a).cross(c - a).norm() + (c - a).cross(d - a).norm());
+        discard[static_cast<std::size_t>(leftCell)] = discard[static_cast<std::size_t>(i)] = true;
+        ++report.interfaceQuads;
+    }
+    need(report.interfaceQuads > 0 && finite(area) && std::abs(area - nativeArea) <= 1e-10 * nativeArea,
+         NativeCadMeshReason::UnresolvedBodyInterface);
+
+    mesh::Mesh joined;
+    joined.reserveAppend(static_cast<std::size_t>(nodes), static_cast<std::size_t>(cells),
+                         static_cast<std::size_t>(mesh.connectivityCount()));
+    for (Index i = 0; i < mesh.nodeCount(); ++i) {
+        work.tick();
+        if (partners[static_cast<std::size_t>(i)] != kInvalidIndex) continue;
+        remap[static_cast<std::size_t>(i)] = joined.addNode(mesh.node(i), mesh.nodeClass(i));
+    }
+    for (Index i = 0; i < mesh.cellCount(); ++i) {
+        work.tick();
+        if (discard[static_cast<std::size_t>(i)]) continue;
+        const auto& cell = mesh.cell(i);
+        const auto* old = mesh.cellNodes(i);
+        const auto width = static_cast<std::size_t>(mesh::nodesPerCell(cell.type));
+        std::array<Index, 8> ids{};
+        need(width <= ids.size(), NativeCadMeshReason::InternalError);
+        for (std::size_t k = 0; k < width; ++k) {
+            const auto primary = partners[static_cast<std::size_t>(old[k])];
+            ids[k] = remap[static_cast<std::size_t>(primary == kInvalidIndex ? old[k] : primary)];
+            need(ids[k] != kInvalidIndex, NativeCadMeshReason::InternalError);
+        }
+        joined.addCell(cell.type, std::span<const Index>(ids.data(), width), cell.onEntity);
+    }
+    joined.swap(mesh);
+}
+
 std::uint64_t payload(std::uint64_t nodes,std::uint64_t cells,std::uint64_t connectivity) {
     std::uint64_t total=0;
     for(const auto [count,width]:{std::pair{nodes,std::uint64_t(sizeof(Vec3)+sizeof(mesh::Classification))},
@@ -410,7 +641,7 @@ mesh::Classification classify(const OcctModel& m,const View& v,const Recognition
 }
 void append(const OcctModel& m,const View& view,const Recognition& r,const mesh::Mesh& body,
             mesh::Mesh& all,NativeCadBodyMeshReport& report,Work& work,bool nativeSurface=false,
-            bool originalFacetCentersCertified=false) {
+            bool originalFacetCentersCertified=false,bool useTrimmedClosestPointForFacets=false) {
     const auto& o=work.o.geometry;
     const auto n=static_cast<std::uint64_t>(all.nodeCount())+body.nodeCount();
     const auto c=static_cast<std::uint64_t>(all.cellCount())+body.cellCount();
@@ -442,7 +673,8 @@ void append(const OcctModel& m,const View& view,const Recognition& r,const mesh:
             // distance. Preserve the full shape-distance query when it misses.
             const bool witness=tryFaceWitness&&m.face(cls.tag)->projectPoint(center,uv,projected)&&
                 (center-projected).norm()<=chord;
-            need(witness||(nativeSurface?closestPointOnOcctFace(m,cls.tag,center,projected):
+            need(witness||((nativeSurface||useTrimmedClosestPointForFacets)?
+                closestPointOnOcctFace(m,cls.tag,center,projected):
                 m.face(cls.tag)->projectPoint(center,uv,projected)),NativeCadMeshReason::GeometryError);
             report.maximumBoundarySampleError=std::max(report.maximumBoundarySampleError,(center-projected).norm());
         }
@@ -1212,6 +1444,66 @@ void experimentalBodyReport(NativeCadBodyMeshReport& report,const OcctFrontOutco
 }
 } // namespace
 
+NativeCadMeshReason detail::recognizeWholeBodyPrimitive(const OcctModel& model, int bodyTag,
+    const NativeCadMeshOptions& options, WholeBodyPrimitive& destination) noexcept {
+    try {
+        Work work{options};
+        work.tick();
+        const auto* body = model.solid(bodyTag);
+        need(body != nullptr, NativeCadMeshReason::UnsupportedBody);
+        const View view(model, body);
+        const auto entities = view.fs.size() + view.es.size() + view.vs.size();
+        need(entities <= options.geometry.maximumAnalysisWork &&
+            entities <= options.maximumPrimitiveWorkingBytes / 128, NativeCadMeshReason::BudgetExceeded);
+        auto result = recognize(model, view, options.geometry.relativeRecognitionTolerance, &work);
+        need(result.analytic, NativeCadMeshReason::UnsupportedBody);
+        destination = {result.shape, std::move(result.faces), work.count};
+        return NativeCadMeshReason::None;
+    } catch (const Stop& stopped) {
+        return stopped.reason;
+    } catch (const Standard_OutOfMemory&) {
+        return NativeCadMeshReason::AllocationFailed;
+    } catch (const std::bad_alloc&) {
+        return NativeCadMeshReason::AllocationFailed;
+    } catch (const Standard_Failure&) {
+        return NativeCadMeshReason::GeometryError;
+    } catch (...) {
+        return NativeCadMeshReason::InternalError;
+    }
+}
+
+NativeCadMeshReason detail::bindWholeBodyPrimitive(const OcctModel& model, int bodyTag,
+    const NativeCadMeshOptions& options, double chordError, const WholeBodyPrimitive& primitive,
+    const mesh::Mesh& source, mesh::Mesh& destination) noexcept {
+    try {
+        Work work{options, primitive.recognitionWork};
+        const auto* body = model.solid(bodyTag);
+        need(body != nullptr, NativeCadMeshReason::UnsupportedBody);
+        const View view(model, body);
+        const Recognition recognition{primitive.shape, primitive.faceTags, true};
+        NativeCadBodyMeshReport report;
+        report.surfaceChordErrorLimit = chordError;
+        mesh::Mesh result;
+        // A chord on the inner wall can place a nearby annular cap facet
+        // center over the hole. Measure distance to the trimmed native face.
+        append(model, view, recognition, source, result, report, work, false, false, true);
+        need(report.maximumBoundarySampleError <= chordError, NativeCadMeshReason::GeometryError);
+        work.tick();
+        destination.swap(result);
+        return NativeCadMeshReason::None;
+    } catch (const Stop& stopped) {
+        return stopped.reason;
+    } catch (const Standard_OutOfMemory&) {
+        return NativeCadMeshReason::AllocationFailed;
+    } catch (const std::bad_alloc&) {
+        return NativeCadMeshReason::AllocationFailed;
+    } catch (const Standard_Failure&) {
+        return NativeCadMeshReason::GeometryError;
+    } catch (...) {
+        return NativeCadMeshReason::InternalError;
+    }
+}
+
 ExperimentalCadBoundaryOutcome prepareExperimentalCadBoundaryImpl(const OcctModel& model,const mesh::Mesh* supplied,
     const NativeCadMeshOptions& input,ExperimentalCadBoundary& destination) noexcept {
     ExperimentalCadBoundaryOutcome result;const auto started=Clock::now();NativeCadMeshOptions o;Work work{o};
@@ -1358,6 +1650,14 @@ ExperimentalCadVolumeOutcome replayExperimentalCadVolumeImpl(const OcctModel& mo
 }
 } // namespace detail
 NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOptions& o,mesh::Mesh& destination) noexcept {
+    if (o.hex && (o.elements != algo::PrimitiveElements::HexDominant ||
+                  o.assemblyPolicy != NativeCadAssemblyPolicy::ConformingDomain ||
+                  o.separateMatchedBoxFaceContacts || o.separateMatchedNativeFaceContacts ||
+                  o.separateLowerDimensionalContacts)) {
+        NativeCadMeshOutcome invalid;
+        invalid.reason = NativeCadMeshReason::UnsupportedControl;
+        return invalid;
+    }
     // A positive allowance too small for even a snapshot header is resource
     // exhaustion. Do not turn it into an invalid derived zero-sized snapshot.
     // Preserve historical Bounded request handling and observed cancellation.
@@ -1368,7 +1668,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             NativeCadMeshReason::Cancelled:NativeCadMeshReason::BudgetExceeded;
         return limited;
     }
-    if(!o.useAdvancingInteriorFront.has_value()){
+    if(!o.hex&&!o.useAdvancingInteriorFront.has_value()){
         const auto automaticStarted=Clock::now();
         NativeCadMeshOutcome trial;
         NativeCadInitialFrontFallbackReport fallbackReport;
@@ -1699,6 +1999,16 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
              finite(o.geometry.warningElementQuality)&&o.geometry.warningElementQuality>=0&&o.geometry.warningElementQuality<=1&&
              (o.elements==algo::PrimitiveElements::Tet4||o.elements==algo::PrimitiveElements::HexDominant),NativeCadMeshReason::InvalidRequest);
         auto solids=model.solids(); need(!solids.empty(),NativeCadMeshReason::InvalidRequest);
+        const bool mappedPair = o.hex && o.hex->method == CadHexMethod::Mapped && solids.size() == 2;
+        if (o.hex) {
+            out.hex.emplace();
+            out.hex->method = o.hex->method;
+            out.hex->curved = o.hex->curved;
+            need(solids.size() == 1 || mappedPair, NativeCadMeshReason::UnsupportedBody);
+            validateHexRequest(o);
+            need(!mappedPair || (o.hex->sourceFaceTag < 0 && o.hex->targetFaceTag < 0),
+                 NativeCadMeshReason::UnsupportedControl);
+        }
         need(!spatialSizing||solids.size()==1,NativeCadMeshReason::UnsupportedControl);
         work.tick(); mesh::Mesh local;
         detail::OcctBoxCertificateSession boxCertificates;
@@ -1722,13 +2032,15 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         std::map<std::pair<int,int>,double> boxFaceContacts;
         std::set<int> boxContactBodies;
         std::vector<BodyRange> bodyRanges;
+        double mappedInterfaceArea = 0;
+        std::optional<algo::Hex27AnnularMap> annularElevation;
         for(std::size_t i=0;i<solids.size();++i) for(std::size_t j=0;j<i;++j) {
             work.tick(); Vec3 a,b,c,d;solids[i]->bbox(a,b);solids[j]->bbox(c,d);
             if(a.x>d.x||c.x>b.x||a.y>d.y||c.y>b.y||a.z>d.z||c.z>b.z)continue;
             BRepExtrema_DistShapeShape distance(detail::OcctModelAccess::solid(model,solids[i]->tag()),detail::OcctModelAccess::solid(model,solids[j]->tag()));
             need(distance.IsDone(),NativeCadMeshReason::UnresolvedBodyInterface);
             if(distance.Value()>1e-7)continue;
-            need(o.separateLowerDimensionalContacts||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
+            need(mappedPair||o.separateLowerDimensionalContacts||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
             // A contact policy is explicit: preserve distinct nodes/boundaries.
             // OCCT's non-destructive common must contain no material or faces.
             BRepAlgoAPI_Common common;NCollection_List<TopoDS_Shape> arguments,tools;
@@ -1747,16 +2059,21 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             need(skinCommon.IsDone(),NativeCadMeshReason::UnresolvedBodyInterface);
             const std::pair<int,int> pair{solids[j]->tag(),solids[i]->tag()};
             if(TopExp_Explorer(common.Shape(),TopAbs_FACE).More()||TopExp_Explorer(skinCommon.Shape(),TopAbs_FACE).More()){
-                need(o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
+                need(mappedPair||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
                 const auto admission=detail::admitOcctBoxFaceContact(model,pair.first,pair.second,
                     boxContactOptions(o,work,cachedBoxCertificates));
                 work.tick(admission.workUsed);checkBoxContactFailure(admission.reason);
                 need(admission.admitted&&admission.sourceImmutabilityVerified,NativeCadMeshReason::UnresolvedBodyInterface);
+                if (mappedPair) {
+                    mappedInterfaceArea = admission.nativeSkinArea;
+                    continue;
+                }
                 boxFaceContacts.emplace(pair,admission.nativeSkinArea);
                 boxContactBodies.insert(pair.first);boxContactBodies.insert(pair.second);
             }else need(o.separateLowerDimensionalContacts,NativeCadMeshReason::UnresolvedBodyInterface);
             separateContacts.push_back(pair);
         }
+        need(!mappedPair || mappedInterfaceArea > 0, NativeCadMeshReason::UnresolvedBodyInterface);
         preparationTimer.finish();preparing.finish();
         for(auto solid:solids) {
             work.tick(); out.bodies.emplace_back(); auto& report=out.bodies.back(); report.solidTag=solid->tag();report.cadVolume=model.volume(solid->tag());
@@ -1768,6 +2085,12 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 o.construction.resourcePolicy==CadResourcePolicy::Normal?&work:nullptr);}catch(const Stop& stopped){
                 if(!o.useNativeSurfaceFallback||(stopped.reason!=NativeCadMeshReason::UnsupportedBody&&stopped.reason!=NativeCadMeshReason::RecognitionFailed))throw;
                 recognitionReason=stopped.reason;
+            }
+            if (o.hex) {
+                need(recognitionReason == NativeCadMeshReason::None &&
+                     (o.hex->method == CadHexMethod::Mapped ? !r.analytic :
+                      r.analytic && r.shape.kind == algo::PrimitiveKind::Tube),
+                     NativeCadMeshReason::UnsupportedBody);
             }
             mesh::Mesh body;bool nativeSurface=false,originalFacetCentersCertified=false;
             recognizing.finish();
@@ -1796,6 +2119,17 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 if(geometry.bodyControls.empty()) {
                     algo::GeometryBodyControl control;control.solidTag=solid->tag();
                     control.elements=o.elements==algo::PrimitiveElements::Tet4?algo::GeometryElements::Tet4:algo::GeometryElements::Native;
+                    if (o.hex) {
+                        const auto& h = *o.hex;
+                        control.strategy = algo::GeometryStrategy::MappedHex8;
+                        control.sourceFaceTag = h.sourceFaceTag;
+                        control.layers = h.divisions[2];
+                        control.endToStartLayerWidthRatio = h.endToStartRatios[2];
+                        control.maximumAdjacentLayerRatio = h.maximumAdjacentRatio;
+                        control.mapped = algo::GeometryMappedControl{
+                            h.targetFaceTag, {h.divisions[0], h.divisions[1]},
+                            {h.endToStartRatios[0], h.endToStartRatios[1]}};
+                    }
                     geometry.bodyControls.push_back(control);
                 }
                 report.route="planar_core";const auto generating=Clock::now();
@@ -1810,6 +2144,25 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                     if(report.planar.reason==algo::GeometryReason::QualityRequirementNotMet)throw Stop{NativeCadMeshReason::QualityRequirementNotMet};
                     if(report.planar.reason==algo::GeometryReason::SizeRequirementNotMet)throw Stop{NativeCadMeshReason::SizeRequirementNotMet};
                     if(report.planar.reason==algo::GeometryReason::AnalysisBudget||report.planar.reason==algo::GeometryReason::MeshingBudget||report.planar.reason==algo::GeometryReason::OutputBudget)throw Stop{NativeCadMeshReason::BudgetExceeded};
+                }
+                if (o.hex) {
+                    need(report.planar.published && report.planar.analysis.bodies.size() == 1,
+                         NativeCadMeshReason::UnsupportedControl);
+                    const auto& mapped = report.planar.analysis.bodies.front();
+                    report.startFaceTag = mapped.sourceFaceTag;
+                    report.endFaceTag = mapped.targetFaceTag;
+                    if (!mappedPair) {
+                        out.hex->sourceFaceTag = mapped.sourceFaceTag;
+                        out.hex->targetFaceTag = mapped.targetFaceTag;
+                        out.hex->actualDivisions = mapped.mappedDivisions;
+                    } else if (out.bodies.size() == 1) {
+                        out.hex->actualDivisions = mapped.mappedDivisions;
+                    } else {
+                        for (std::size_t axis = 0; axis < mapped.mappedDivisions.size(); ++axis)
+                            if (out.hex->actualDivisions[axis] != mapped.mappedDivisions[axis])
+                                out.hex->actualDivisions[axis] = 0;
+                    }
+                    report.route = "mapped_hex";
                 }
                 if(!report.planar.published&&o.useNativeSurfaceFallback){
                     need(controls.empty()&&!o.geometry.spatialField&&o.geometry.strategy==algo::GeometryStrategy::Auto&&
@@ -2133,6 +2486,14 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 po.profileLimits.maximumBytes=o.geometry.maximumProfileWorkingBytes;
                 po.auditLimits.maximumTemporaryBytes=o.geometry.maximumAuditTemporaryBytes;po.auditLimits.maximumFaceUses=o.geometry.maximumAuditFaceUses;
                 po.cancellation=o.geometry.cancellation;po.auditLimits.cancellation=o.geometry.cancellation;
+                std::vector<double> annularAxialPositions;
+                if (o.hex) {
+                    annularAxialPositions = configureAnnularHex(r, o, po, *out.hex);
+                    po.axialPositions = annularAxialPositions;
+                    report.route = "swept_hex";
+                    report.startFaceTag = out.hex->sourceFaceTag;
+                    report.endFaceTag = out.hex->targetFaceTag;
+                }
                 sizing::CappedSizeOutcome profile;
                 if(!faceControls.empty()) {
                     PhaseTimer planning(out.preparationSeconds);
@@ -2164,6 +2525,14 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                     throw Stop{NativeCadMeshReason::MeshingFailed};
                 }
                 report.meshVolume=report.primitive.meshVolume;
+                if (o.hex)
+                    out.hex->actualDivisions = {report.primitive.radialLayers,
+                        report.primitive.circumferentialSegments, report.primitive.sweepLayers};
+                if (o.hex && o.hex->curved)
+                    annularElevation = algo::Hex27AnnularMap{
+                        r.shape.origin, r.shape.axis, r.shape.innerRadius, r.shape.radius,
+                        r.shape.height, report.primitive.circumferentialSegments,
+                        o.maximumChordError > 0 ? o.maximumChordError : .0025 * r.shape.radius};
                 if(optimize) {
                     PhaseTimer improving(out.qualitySeconds);report.optimizationAttempted=true;
                     algo::MixedMeshOptimizationRequest request;
@@ -2226,6 +2595,10 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 ++out.separateContactPairs;
             }
         }
+        if (mappedPair) {
+            PhaseTimer validating(out.validationSeconds);
+            joinMappedHexInterface(local, bodyRanges, mappedInterfaceArea, *out.hex, work);
+        }
         mesh::LinearVolumeAuditLimits limits;limits.maximumTemporaryBytes=o.geometry.maximumAuditTemporaryBytes;limits.maximumFaceUses=o.geometry.maximumAuditFaceUses;limits.cancellation=o.geometry.cancellation;
         const auto auditing=Clock::now();out.audit=mesh::auditLinearVolumeBoundary(local,limits);out.auditSeconds=elapsed(auditing);
         need(!out.audit.cancelled,NativeCadMeshReason::Cancelled);need(!out.audit.budgetExceeded,NativeCadMeshReason::BudgetExceeded);need(!out.audit.allocationFailed,NativeCadMeshReason::AllocationFailed);
@@ -2234,6 +2607,40 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         need(!out.quality.allocationFailed,NativeCadMeshReason::AllocationFailed);need(out.quality.valid,NativeCadMeshReason::MeshingFailed);
         need(out.quality.minimumQuality>=o.geometry.minimumElementQuality,NativeCadMeshReason::QualityRequirementNotMet);
         out.qualityWarning=out.quality.minimumQuality<o.geometry.warningElementQuality;
+        if (o.hex && o.hex->quadratic) {
+            PhaseTimer generating(out.generationSeconds);
+            detail::OcctStageTrace elevation("hex27_elevation");
+            algo::Hex27Limits promotion;
+            promotion.maximumNodes = o.geometry.maximumNodes;
+            promotion.maximumCells = o.geometry.maximumCells;
+            promotion.maximumOutputBytes = o.geometry.maximumOutputBytes;
+            promotion.maximumWorkingBytes = o.maximumPrimitiveWorkingBytes;
+            promotion.maximumCertificateBoxes = std::min(o.geometry.maximumMeshingWork,
+                                                          o.maximumValidationWork - work.count);
+            promotion.audit = limits;
+            promotion.annulus = annularElevation;
+            mesh::Mesh quadratic;
+            out.hex->elevation = algo::elevateHex27(local, promotion, quadratic);
+            auto& elevated = *out.hex->elevation;
+            elevation.finish(algo::hex27ReasonName(elevated.reason));
+            work.tick(elevated.certificateBoxes);
+            need(elevated.published, hexElevationFailure(elevated.reason));
+            generating.finish();
+            if (annularElevation) {
+                PhaseTimer validating(out.validationSeconds);
+                detail::OcctStageTrace cadChecking("hex27_cad_validation");
+                auto& report = out.bodies.front();
+                const double relative = std::abs(elevated.volume - report.cadVolume) / report.cadVolume;
+                need(finite(relative) && relative <= o.maximumRelativeVolumeError,
+                     NativeCadMeshReason::GeometryError);
+                elevated.maximumCadSampleError = curvedHexBoundaryError(
+                    model, quadratic, annularElevation->maximumCadError, work);
+                report.meshVolume = elevated.volume;
+                report.relativeVolumeError = relative;
+                cadChecking.finish("none");
+            }
+            quadratic.swap(local);
+        }
         work.tick(); out.validationWork=work.count;destination.swap(local);out.published=true;out.destinationUnchanged=false;out.reason=NativeCadMeshReason::None;
     } catch(const Stop& s){out.reason=s.reason;}catch(const Standard_OutOfMemory&){out.reason=NativeCadMeshReason::AllocationFailed;}catch(const std::bad_alloc&){out.reason=NativeCadMeshReason::AllocationFailed;}catch(...){out.reason=NativeCadMeshReason::InternalError;}
     if(!out.published&&!out.bodies.empty())out.bodies.back().reason=out.reason;

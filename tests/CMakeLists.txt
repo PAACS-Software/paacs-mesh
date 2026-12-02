@@ -4,6 +4,14 @@
 # SPDX-License-Identifier: MPL-2.0
 
 find_package(Boost 1.74 CONFIG QUIET)
+foreach(check IN ITEMS linear_jacobians quadratic_volume_audit exchange_verification)
+    add_executable(paacs-${check} ${check}.cpp)
+    target_link_libraries(paacs-${check} PRIVATE PAACS::mesh)
+    add_test(NAME paacs.mesh.${check} COMMAND paacs-${check})
+endforeach()
+add_executable(paacs-hex27 hex27.cpp)
+target_link_libraries(paacs-hex27 PRIVATE PAACS::mesh)
+add_test(NAME paacs.geometry.hex27 COMMAND paacs-hex27)
 add_executable(paacs-thin-region-ordering occt_thin_region_ordering.cpp)
 target_include_directories(paacs-thin-region-ordering PRIVATE ${PROJECT_SOURCE_DIR}/src/geometry)
 target_link_libraries(paacs-thin-region-ordering PRIVATE PAACS::mesh)
@@ -314,6 +322,22 @@ if(PAACS_WITH_OCCT)
     set_target_properties(paacs-occt-native-meshing PROPERTIES DISABLE_PRECOMPILE_HEADERS ON)
     add_test(NAME paacs.geometry.native_cad_meshing COMMAND paacs-occt-native-meshing)
     set_tests_properties(paacs.geometry.native_cad_meshing PROPERTIES TIMEOUT 300 LABELS "geometry;cad;qualification")
+    add_executable(paacs-occt-tet10 occt_tet10.cpp)
+    target_link_libraries(paacs-occt-tet10 PRIVATE PAACS::occt)
+    add_test(NAME paacs.geometry.native_tet10 COMMAND paacs-occt-tet10
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cad")
+    add_executable(paacs-occt-prism-layers occt_prism_layers.cpp)
+    target_link_libraries(paacs-occt-prism-layers PRIVATE PAACS::occt)
+    add_test(NAME paacs.geometry.native_prism_layers COMMAND paacs-occt-prism-layers
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    add_executable(paacs-occt-hex-choices occt_hex_choices.cpp)
+    target_link_libraries(paacs-occt-hex-choices PRIVATE PAACS::occt)
+    add_test(NAME paacs.geometry.native_hex_choices COMMAND paacs-occt-hex-choices
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cad/box.step"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/curved-reference/tube.step")
+    set_tests_properties(paacs.geometry.native_tet10 paacs.geometry.native_prism_layers
+        paacs.geometry.native_hex_choices
+        PROPERTIES TIMEOUT 180 LABELS "geometry;cad;qualification")
     add_executable(paacs-native-tet-construction-probe ../benchmarks/native_tet_construction_probe.cpp)
     target_include_directories(paacs-native-tet-construction-probe SYSTEM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
     target_link_libraries(paacs-native-tet-construction-probe PRIVATE PAACS::occt)

@@ -5,23 +5,11 @@
 
 #include "paacs/topo/ElementTraits.hpp"
 #include "paacs/algo/Meshers.hpp"
+#include "AtomicMeshOutput.hpp"
 
-#include <fstream>
-#include <atomic>
-#include <chrono>
 #include <iomanip>
 #include <limits>
 #include <locale>
-#include <stdexcept>
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
-#endif
 
 namespace paacs::io {
 
@@ -41,7 +29,7 @@ static void serializeVtk(const Mesh& m, std::ostream& os, bool volumeOnly) {
     auto keep = [&](CellType t) {
         return !volumeOnly || t == CellType::Tet4 || t == CellType::Tet10 ||
                t == CellType::Prism6 || t == CellType::Hex8 ||
-               t == CellType::Pyramid5;
+               t == CellType::Pyramid5 || t == CellType::Hex27;
     };
 
     os << "# vtk DataFile Version 3.0\nPAACS Mesh output\nASCII\n"
@@ -95,51 +83,9 @@ static void serializeVtk(const Mesh& m, std::ostream& os, bool volumeOnly) {
 }
 
 void writeVtkFile(const Mesh& m, const std::filesystem::path& path, bool volumeOnly) {
-    if (path.empty()) throw std::runtime_error("empty VTK output path");
-    const auto destination = std::filesystem::absolute(path);
-    struct Temporary {
-        std::filesystem::path path;
-        bool owned = false;
-        ~Temporary() {
-            if (owned) {
-                std::error_code error;
-                std::filesystem::remove(path, error);
-            }
-        }
-    } temporary;
-    std::ofstream os;
-    static std::atomic<std::uint64_t> sequence{0};
-    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-    for (unsigned attempt = 0; attempt < 32; ++attempt) {
-        temporary.path = destination;
-        temporary.path += ".paacs-tmp-" + std::to_string(tick) + "-" +
-                          std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
-        try {
-            os.open(temporary.path, std::ios::out | std::ios::binary | std::ios::noreplace);
-        } catch (...) {
-            temporary.owned = os.is_open();
-            throw;
-        }
-        temporary.owned = os.is_open();
-        if (temporary.owned) break;
-        std::error_code error;
-        if (!std::filesystem::exists(temporary.path, error) || error)
-            throw std::runtime_error("cannot create VTK output file");
-        os.clear();
-    }
-    if (!temporary.owned) throw std::runtime_error("cannot create unique VTK output file");
-    serializeVtk(m, os, volumeOnly);
-    os.close();
-    if (!os) throw std::runtime_error("cannot finish writing VTK output file");
-#if defined(_WIN32)
-    if (!MoveFileExW(temporary.path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING))
-        throw std::runtime_error("cannot publish VTK output file");
-#else
-    std::error_code error;
-    std::filesystem::rename(temporary.path, destination, error);
-    if (error) throw std::runtime_error("cannot publish VTK output file");
-#endif
-    temporary.owned = false;
+    detail::writeAtomicMeshFile(path, "VTK", [&](std::ostream& stream) {
+        serializeVtk(m, stream, volumeOnly);
+    });
 }
 
 void writeVtk(const Mesh& m, const std::string& path, bool volumeOnly) {

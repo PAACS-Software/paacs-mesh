@@ -10,7 +10,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "paacs-mesh"
 dynamic = ["version"]
-description = "Native STEP import and Tet4 meshing with PAACS Mesh"
+description = "Native STEP import, audited meshing and tagged export with PAACS Mesh"
 readme = "python/README.md"
 requires-python = ">=3.12,<3.16"
 license = "MPL-2.0"

@@ -50,6 +50,9 @@ ensures an updated wheel replaces an earlier artifact with that version.
 
 ## Import, mesh and export
 
+See [STEP mesh choices](CAD_MESH_SELECTION.md) for the dimension, family, method,
+order, sweep and wall-layer options in version 1.2.2.
+
 ```python
 import paacs_mesh as pm
 

@@ -322,8 +322,17 @@ class CadModel:
              resource_policy=_DEFAULT_RESOURCE_POLICY,
              max_chord_error=None, max_relative_volume_error=None, curvature_points_per_turn=None,
              initial_topology_quality=None, native_source_fallback=False, boundary_first=False,
-             trimmed_ray_witnesses=False, thin_region_ordering=False):
-        """Generate an owned, audited Tet4 mesh; lengths and sizes are in mm.
+             trimmed_ray_witnesses=False, thin_region_ordering=False,
+             dimension="volume", family="auto", method="auto", order=1,
+             geometry="auto", source_face=None, target_face=None,
+             divisions=None, grading=None, wall_faces=None, first_layer_height=None,
+             layer_count=None, layer_growth=None, fit_layers_to_gap=False):
+        """Generate an owned CAD mesh; lengths and sizes are in mm.
+
+        The default produces a volume Tet4 mesh. Explicit family and method
+        requests either publish the selected cells or raise MeshingError.
+        Source, target and wall faces accept CAD tags or selections owned by
+        this imported model.
 
         ``face_sizes`` contains native ``FaceSize`` controls. Alternatively,
         ``selected_face_sizes`` accepts ``(FaceSelection, size)`` or
@@ -381,6 +390,37 @@ class CadModel:
                                      {"control_limit": _MAX_FACE_CONTROLS,
                                       "requested_controls": len(existing) + len(selected)}, stage="sizing")
             face_sizes = existing + selected
+        def selected_tags(value, name):
+            if isinstance(value, FaceSelection):
+                self._validate_selection(value)
+                return value.tags
+            if value is None:
+                return ()
+            values = (value,) if isinstance(value, numbers.Integral) else sequence(
+                value, name, maximum=_MAX_FACE_CONTROLS)
+            tags = tuple(integer(tag, name) for tag in values)
+            if any(tag > 2**31-1 for tag in tags):
+                raise ValueError(f"{name} exceeds the native CAD tag range")
+            return tags
+
+        def one_face(value, name):
+            tags = selected_tags(value, name)
+            if value is not None and len(tags) != 1:
+                raise ValueError(f"{name} requires exactly one CAD face")
+            return tags[0] if tags else None
+
+        walls = selected_tags(wall_faces, "wall_faces")
+        if len(set(walls)) != len(walls):
+            raise ValueError("wall_faces must contain unique CAD face tags")
+        boolean(fit_layers_to_gap, "fit_layers_to_gap")
+        if (fit_layers_to_gap or any(value is not None for value in
+                (first_layer_height, layer_count, layer_growth))) and method != "wall-layers":
+            raise ValueError("layer settings require method='wall-layers'")
+        if method == "wall-layers" and (first_layer_height is None or layer_count is None or layer_growth is None):
+            raise ValueError("wall layers require first_layer_height, layer_count and layer_growth")
+        order = integer(order, "order")
+        if order not in (1, 2):
+            raise ValueError("mesh order must be 1 or 2")
         return self._native.mesh(size, recovery=recovery, assembly=assembly,
             workers=workers, validation_workers=validation_workers, max_nodes=max_nodes,
             max_cells=max_cells, max_work=max_work, max_output_bytes=max_output_bytes,
@@ -395,6 +435,11 @@ class CadModel:
             boundary_first=boundary_first,
             trimmed_ray_witnesses=trimmed_ray_witnesses,
             thin_region_ordering=thin_region_ordering,
+            dimension=dimension, family=family, method=method, order=order,
+            geometry=geometry, source_face=one_face(source_face, "source_face"),
+            target_face=one_face(target_face, "target_face"), divisions=divisions, grading=grading,
+            wall_faces=walls, first_layer_height=first_layer_height,
+            layer_count=layer_count, layer_growth=layer_growth, fit_layers_to_gap=fit_layers_to_gap,
             **construction, **fidelity)
 
     def body_relations(self, pairs, *, distance_tolerance=1e-7, max_work=100000,

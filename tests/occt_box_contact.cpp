@@ -6,6 +6,7 @@
 #include "OcctBoxContact.hpp"
 #include "OcctModelInternal.hpp"
 #include "paacs/algo/GeometryMesher.hpp"
+#include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -109,11 +110,45 @@ int main() {
             require(same(body.node(i),full.model->vertex(body.nodeClass(i).tag)->position()), "all coordinates exact original native vertex evaluations");
         require(snapshot(*full.model)==sourceBefore, "native source remains byte identical");
 
+        geo::NativeCadMeshOptions mapped;
+        mapped.elements = algo::PrimitiveElements::HexDominant;
+        mapped.hex.emplace();
+        mapped.hex->divisions = {2, 2, 2};
+        mesh::Mesh joined;
+        const auto mappedPair = geo::meshNativeCad(*full.model, mapped, joined);
+        require(mappedPair.published, geo::nativeCadMeshReasonName(mappedPair.reason));
+        require(mappedPair.hex && mappedPair.hex->interfaceQuads == 4 &&
+                mappedPair.hex->interfaceFaceTags[0] >= 0 && mappedPair.hex->interfaceFaceTags[1] >= 0 &&
+                joined.nodeCount() == 45 && joined.countCells(mesh::CellType::Hex8) == 16 &&
+                joined.countCells(mesh::CellType::Quad4) == 40 && mappedPair.audit.valid,
+                "full-face mapped boxes share their interface connectivity");
+        mapped.hex->quadratic = true;
+        const auto higherOrder = geo::meshNativeCad(*full.model, mapped, joined);
+        require(higherOrder.published && higherOrder.hex && higherOrder.hex->elevation &&
+                higherOrder.hex->elevation->certifiedCells == 16 &&
+                joined.nodeCount() == 225 && joined.countCells(mesh::CellType::Quad9) == 40,
+                "mapped pair shares its quadratic interface nodes");
+        std::set<int> mappedBodies;
+        for (Index i = 0; i < joined.cellCount(); ++i) {
+            const auto& cell = joined.cell(i);
+            if (cell.type == mesh::CellType::Hex27) mappedBodies.insert(cell.onEntity.tag);
+            if (cell.type == mesh::CellType::Quad9)
+                require(cell.onEntity.tag != higherOrder.hex->interfaceFaceTags[0] &&
+                        cell.onEntity.tag != higherOrder.hex->interfaceFaceTags[1],
+                        "joined interface is excluded from the exterior skin");
+        }
+        require(mappedBodies == std::set{1, 2}, "joined volumes retain both original material IDs");
+        const auto joinedBytes = bytes(joined);
+        require(snapshot(*full.model) == sourceBefore, "mapped join modified source CAD");
+
         auto partial = pair({1,.5,0});
         const auto partialBefore=snapshot(*partial.model);
         const auto partialResult=admitOcctBoxFaceContact(*partial.model,1,2,options);
         require(!partialResult.admitted && partialResult.reason==OcctBoxContactReason::PartialFaceContact &&
                 partialResult.sourceImmutabilityVerified && snapshot(*partial.model)==partialBefore, "partial faces refused without changing source");
+        const auto unresolved = geo::meshNativeCad(*partial.model, mapped, joined);
+        require(!unresolved.published && unresolved.reason == geo::NativeCadMeshReason::UnresolvedBodyInterface
+                && bytes(joined) == joinedBytes, "partial mapped interface refused without publishing");
         auto overlapping = pair({.5,0,0});
         const auto overlapResult=admitOcctBoxFaceContact(*overlapping.model,1,2,options);
         require(!overlapResult.admitted && overlapResult.reason==OcctBoxContactReason::MaterialOverlap && overlapResult.sourceImmutabilityVerified,

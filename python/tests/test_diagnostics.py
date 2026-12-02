@@ -130,7 +130,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["local_cell_quality"])
         self.assertEqual(result["diagnostics"]["local_cell_quality_requires"], "opt_in_inspect_mesh")
         self.assertFalse(result["diagnostics"]["diagnose_includes_per_cell_quality"])
-        self.assertEqual(result["step_volume_cell_families"], ["Tet4"])
+        self.assertEqual(result["step_volume_cell_families"],
+                         ["Tet4", "Tet10", "Prism6", "Hex8", "Hex27", "Pyramid5"])
         self.assertEqual(result["assemblies"]["default"], "preserve_parts")
         self.assertIn("diagnose", result["cli_commands"])
         staged = result["pipeline"]

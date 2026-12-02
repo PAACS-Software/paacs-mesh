@@ -1,0 +1,105 @@
+# STEP mesh choices
+
+Use CAD face tags from the imported model or a model-owned Python face
+selection. Sizes, layer heights and CAD tolerances are in millimetres.
+
+| Request | Output and geometry |
+|---|---|
+| Volume, Tet, order 1 | Audited Tet4 with tagged Tri3 boundary |
+| Volume, Tet, order 2 | Tet10 with a tagged Tri6 boundary on a supported single solid. Straight geometry interpolates edge midpoints. Curved geometry projects eligible shared midsides onto their owning CAD edge or trimmed face and certifies the resulting cells. |
+| Volume, mixed, wall layers | Prism6 on selected walls and a conforming Tet4 core on verified circular CAD sweeps. The layer schedule applies inward from each selected wall. |
+| Volume, Hex, mapped or swept | All Hex8 on supported blocks and straight annular sweeps. Order 2 elevates the verified layout to Hex27 with Quad9 boundary faces. |
+| Volume, Hex, auto | A supported native linear route that produces all Hex8 |
+| Volume, mixed, hex-dominant | Supported native hex-dominant routes that contain Hex8 and allow other linear volume cells |
+| Surface, Tri | An independently prepared, CAD-checked, tagged Tri3 shell |
+| Surface, Quad, mapped or swept | The source cap of the verified hex layout, emitted as Quad4 or Quad9 at the requested order |
+| Curve, Line | Line2 segments on original CAD edges of a checked triangulated shell |
+
+Volume Tet4 remains the default. Explicit requests raise a meshing error or
+return a CLI refusal when the geometry or requested combination is unsupported.
+The report gives the actual cell counts, CAD tags and the applicable validation
+results. Tri3 and Line2 standalone requests use uniform sizing on one solid.
+
+## Native Tet10
+
+```python
+import paacs_mesh as pm
+
+cylinder = pm.read_step("tests/fixtures/cad/cylinder.step")
+mesh = cylinder.mesh(.45, family="tet", order=2, geometry="curved")
+mesh.write("cylinder.msh")
+print(mesh.report["tet10"])
+```
+
+For Tet10, `geometry="auto"` selects CAD-curved geometry and
+`geometry="straight"` requests midpoint placement. The linear audit and
+shape summary describe the Tet4 corners. The `tet10` report gives the
+whole-element Jacobian certificate, integrated volume and sampled boundary
+error of the published quadratic cells.
+
+## Prism6 wall layers
+
+```python
+wall = cylinder.select_faces(surface="cylinder", expect=1)
+mesh = cylinder.mesh(.6, family="mixed", method="wall-layers",
+                     wall_faces=wall, first_layer_height=.04,
+                     layer_count=3, layer_growth=1.2)
+print(mesh.report["wall_layers"])
+```
+
+Use the cylinder for a straight pipe, the owned elbow for a toroidal bend,
+or the thin annulus fixture for opposing layer stacks. A schedule that leaves
+insufficient room for a valid core refuses with a diagnostic. Each prism is
+checked over its full reference cell, and the interface shares node IDs with
+the core. The report distinguishes achieved height, growth and total thickness.
+On a uniform annular gap, set `fit_layers_to_gap=True` to permit dropping
+complete layers nearest the core. The first height and growth are preserved,
+and the report records the reduced count on each wall. A request still
+refuses if even the first layers consume the core.
+
+## Mapped and swept hex
+
+```python
+box = pm.read_step("tests/fixtures/cad/box.step")
+settings = dict(method="mapped", divisions=(2, 3, 4), grading=(1, 1.2, 1.5))
+linear = box.mesh(.5, family="hex", **settings)
+source = linear.report["hex"]["source_face"]
+target = linear.report["hex"]["target_face"]
+caps = dict(source_face=source, target_face=target)
+box.mesh(.5, dimension="surface", family="quad", **settings, **caps).write("cap.vtk")
+box.mesh(.5, family="hex", order=2, **settings, **caps).write("box.msh")
+```
+
+Mapped counts and grading follow the local U, V and source-to-target W axes.
+Annular sweeps use radial, circumferential and axial coordinates. The periodic
+circumferential direction uses uniform spacing. Grading specifies end-to-start
+edge-spacing ratios. Quadratic elevation shares nodes on adjacent cells and
+certifies the Jacobian over each cell. The `hex` report gives the cap tags,
+realized divisions and, for order 2, the certificate counts.
+
+On a verified straight annulus, `method="swept", order=2, geometry="curved"`
+interpolates the cylindrical sweep at its higher-order nodes. The route
+checks the actual mapped CAD boundary samples and integrated volume, in
+addition to the whole-cell Jacobians. The default Hex27 geometry follows the
+linear Hex8 map.
+
+Two compatible axis-aligned blocks can use one mapped recipe with
+`assembly="conforming"`. Their quad grids must match across a full shared
+face. The common interface shares node IDs and retains both original body
+classifications on the volume cells.
+
+## Command line
+
+```sh
+paacs-mesh tests/fixtures/cad/cylinder.step cylinder.msh --size .45 --family tet --order 2 --geometry curved
+paacs-cad-mesh tests/fixtures/cad/box.step .5 box.vtk --native-cad --family hex --method mapped --divisions 2 3 4 --output-format vtk --report-json
+```
+
+The native executable accepts `--dimension`, `--family`, `--method`,
+`--order`, `--geometry`, `--source-face`, `--target-face`, `--divisions`,
+`--grading`, `--wall-face` (repeatable), `--first-layer-height`,
+`--layer-count`, `--layer-growth` and `--fit-layers-to-gap`. Its output format defaults to the
+native archive. The Python CLI uses the output extension.
+
+Use [native mesh qualification](MESH_QUALIFICATION.md) to audit the saved volume
+mesh or check that its VTK or MSH export matches the archive.

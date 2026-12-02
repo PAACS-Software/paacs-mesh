@@ -4,6 +4,9 @@ Build the optional `PAACS::occt` target with `PAACS_WITH_OCCT=ON`.
 See the [automatic STEP build](BUILDING.md#automatic-step-build) and the
 [installed CMake package](BUILDING.md). Native STEP meshing is a preview.
 
+For explicit element families, order, mapped and swept controls, wall layers,
+and standalone boundaries, see [STEP mesh choices](CAD_MESH_SELECTION.md).
+
 ## Import and mesh
 
 ```sh

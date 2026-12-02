@@ -8,7 +8,9 @@
 #include "paacs/algo/ModelGeometryProviders.hpp"
 #include "paacs/algo/PreOcctMeshingCore.hpp"
 #include "paacs/geometry/Kernel.hpp"
+#include "paacs/io/ExchangeVerification.hpp"
 #include "paacs/mesh/MeshAudit.hpp"
+#include "paacs/mesh/VolumeMeshQualification.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include "paacs/sdk/MeshingSession.hpp"
 #include "paacs/sdk/Version.hpp"
@@ -40,8 +42,9 @@ void usage() {
               << "  paacs-mesh tet-box SIZE OUTPUT [--tet10] [--threads N] [--refine N]\n"
               << "  paacs-mesh tet-cylinder RADIUS HEIGHT SIZE OUTPUT [--tet10] [--threads N] "
                  "[--refine N]\n"
-              << "  paacs-mesh audit ARCHIVE\n"
+              << "  paacs-mesh audit ARCHIVE [--require-boundary]\n"
               << "  paacs-mesh validate ARCHIVE\n"
+              << "  paacs-mesh verify-export ARCHIVE EXCHANGE [--volume-only]\n"
               << "  paacs-mesh compare FIRST_ARCHIVE SECOND_ARCHIVE\n";
 }
 
@@ -220,7 +223,7 @@ bool sameMesh(const paacs::mesh::Mesh &first, const paacs::mesh::Mesh &second) {
 }
 
 int runAudit(int argc, char **argv) {
-    if (argc != 3) {
+    if (argc < 3 || argc > 4 || (argc == 4 && std::string_view(argv[3]) != "--require-boundary")) {
         usage();
         return kUsage;
     }
@@ -230,39 +233,66 @@ int runAudit(int argc, char **argv) {
         std::cerr << "archive read failed\n";
         return kInput;
     }
-    const auto mixed = paacs::algo::analyzeMixedMeshQuality(mesh);
-    const auto tet = paacs::mesh::analyzeTets(mesh);
-    paacs::mesh::AuditOptions options;
-    options.boundaryMode = paacs::mesh::BoundaryComparisonMode::WhenSurfacePresent;
-    options.boundaryOrphanBudget = 0;
-    options.boundaryUnexpectedBudget = 0;
-    options.duplicateFacetsAreErrors = true;
-    options.unusedNodesAreErrors = true;
-    const auto audit = paacs::mesh::auditMesh(mesh, options);
-    const auto tet10 = mesh.countCells(paacs::mesh::CellType::Tet10);
-    const bool tet10VolumeOnly =
-        tet10 > 0 && mixed.tet4 == 0 && mixed.pyramid5 == 0 && mixed.prism6 == 0 && mixed.hex8 == 0;
-    const bool qualityValid =
-        mixed.valid || (tet10VolumeOnly && tet.nTet10Invalid == 0 && tet.nInverted == 0);
-    const bool valid = audit.passed() && qualityValid;
-    const double minimumQuality =
-        mixed.valid ? mixed.minimumQuality : (tet.radiusRatio.n ? tet.radiusRatio.min : 0.0);
-    std::cout << std::setprecision(17) << "{\"valid\":" << (valid ? "true" : "false")
+    paacs::mesh::VolumeQualificationLimits limits;
+    limits.requireBoundary = argc == 4;
+    const auto audit = paacs::mesh::qualifyVolumeMesh(mesh, limits);
+    std::cout << std::setprecision(17) << std::boolalpha
+              << "{\"valid\":" << audit.valid << ",\"complete\":" << audit.complete
+              << ",\"reason\":\"" << paacs::mesh::volumeQualificationReasonName(audit.reason) << "\""
               << ",\"nodes\":" << mesh.nodeCount() << ",\"cells\":" << mesh.cellCount()
-              << ",\"tet4\":" << mixed.tet4 << ",\"tet10\":" << tet10
-              << ",\"pyramid5\":" << mixed.pyramid5 << ",\"prism6\":" << mixed.prism6
-              << ",\"hex8\":" << mixed.hex8 << ",\"minimum_quality\":" << minimumQuality
-              << ",\"invalid_tet10\":" << tet.nTet10Invalid
-              << ",\"audit_passed\":" << (audit.passed() ? "true" : "false")
-              << ",\"inverted\":" << audit.nInverted << ",\"nonfinite\":" << audit.nNonFinite
-              << ",\"malformed\":" << audit.malformedCells
-              << ",\"deferred\":" << audit.deferredAuditCells
-              << ",\"orphans\":" << audit.boundaryOrphans
-              << ",\"unexpected\":" << audit.boundaryUnexpected
-              << ",\"duplicates\":" << audit.boundaryDuplicates
-              << ",\"nonmanifold\":" << audit.nonManifoldFaces
-              << ",\"mesh_hash\":" << paacs::mesh::meshHash(mesh) << "}\n";
-    return valid ? 0 : kAudit;
+              << ",\"tet4\":" << audit.tet4 << ",\"tet10\":" << audit.tet10
+              << ",\"pyramid5\":" << audit.pyramid5 << ",\"prism6\":" << audit.prism6
+              << ",\"hex8\":" << audit.hex8 << ",\"hex27\":" << audit.hex27
+              << ",\"minimum_quality\":" << audit.minimumShapeQuality
+              << ",\"shape_quality_available\":" << audit.shapeQualityAvailable
+              << ",\"invalid_tet10\":" << audit.uncertifiedTet10
+              << ",\"invalid_hex27\":" << audit.uncertifiedHex27
+              << ",\"certified_cells\":" << audit.certifiedCells
+              << ",\"uncertified_cells\":" << audit.uncertifiedCells
+              << ",\"audit_passed\":" << audit.valid << ",\"topology_valid\":" << audit.topologyValid
+              << ",\"boundary_compared\":" << audit.boundaryCompared
+              << ",\"interior_faces\":" << audit.interiorFaces << ",\"exterior_faces\":" << audit.exteriorFaces
+              << ",\"inverted\":" << audit.uncertifiedTet4 << ",\"nonfinite\":" << audit.nonfiniteNodes
+              << ",\"malformed\":" << audit.invalidConnectivity << ",\"invalid_classification\":" << audit.invalidClassification
+              << ",\"unused_nodes\":" << audit.unusedNodes << ",\"deferred\":" << audit.unsupportedCells
+              << ",\"orphans\":" << audit.unexpectedBoundary << ",\"unexpected\":" << audit.missingBoundary
+              << ",\"duplicates\":" << audit.duplicateBoundary << ",\"nonmanifold\":" << audit.nonmanifoldFaces
+              << ",\"inconsistent_orientation\":" << audit.inconsistentOrientation
+              << ",\"nonconforming_edges\":" << audit.nonconformingEdges
+              << ",\"nonconforming_faces\":" << audit.nonconformingFaces
+              << ",\"nonconforming_nodes\":" << audit.nonconformingNodes << ",\"first_failing_cell\":";
+    if (audit.firstFailingCell == paacs::kInvalidIndex) std::cout << "null";
+    else std::cout << audit.firstFailingCell;
+    std::cout << ",\"mesh_hash\":" << paacs::mesh::meshHash(mesh) << "}\n";
+    return audit.valid ? 0 : kAudit;
+}
+
+int runVerifyExport(int argc, char **argv) {
+    if (argc < 4 || argc > 5 || (argc == 5 && std::string_view(argv[4]) != "--volume-only")) {
+        usage();
+        return kUsage;
+    }
+    paacs::mesh::Mesh reference;
+    if (!paacs::sdk::readMeshArchive(argv[2], reference).completed) {
+        std::cerr << "reference archive read failed\n";
+        return kInput;
+    }
+    paacs::io::ExchangeVerificationLimits limits;
+    limits.volumeOnly = argc == 5;
+    const auto report = paacs::io::verifyMeshExchange(reference, argv[3], limits);
+    std::cout << std::boolalpha << "{\"verified\":" << report.completed
+              << ",\"reason\":\"" << paacs::io::exchangeVerificationReasonName(report.reason) << "\""
+              << ",\"bytes\":" << report.bytes << ",\"nodes_checked\":" << report.nodesChecked
+              << ",\"cells_checked\":" << report.cellsChecked
+              << ",\"node_classifications_checked\":" << report.nodeClassificationsChecked
+              << ",\"cell_classifications_checked\":" << report.cellClassificationsChecked
+              << ",\"defaulted_node_classifications\":" << report.defaultedNodeClassifications
+              << ",\"defaulted_cell_classifications\":" << report.defaultedCellClassifications
+              << ",\"issue_field\":\"" << report.issueField << "\",\"issue_record\":";
+    if (report.issueRecord == paacs::kInvalidIndex) std::cout << "null";
+    else std::cout << report.issueRecord;
+    std::cout << "}\n";
+    return report.completed ? 0 : kAudit;
 }
 int runCompare(int argc, char **argv) {
     if (argc != 4) {
@@ -304,6 +334,8 @@ int main(int argc, char **argv) {
             return runTetPrimitive(argc, argv, true);
         if (argc >= 2 && (std::string(argv[1]) == "audit" || std::string(argv[1]) == "validate"))
             return runAudit(argc, argv);
+        if (argc >= 2 && std::string_view(argv[1]) == "verify-export")
+            return runVerifyExport(argc, argv);
         if (argc >= 2 && std::string(argv[1]) == "compare")
             return runCompare(argc, argv);
         usage();

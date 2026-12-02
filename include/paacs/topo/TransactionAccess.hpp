@@ -890,6 +890,9 @@ private:
                                const TopologyPolicy& policy) {
         AddPlan p;
         const ElementTraits& tr = checkedTraits(type);
+        if (conn.size() > p.nodes.size())
+            throw std::invalid_argument(
+                "transaction addCell: connectivity exceeds workspace capacity");
         if (static_cast<int>(conn.size()) != tr.nodeCount)
             throw std::invalid_argument(
                 "transaction addCell: connectivity count does not match "
