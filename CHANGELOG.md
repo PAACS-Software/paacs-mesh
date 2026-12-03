@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3
+
+- Export CAD-classified meshes as Kratos MDPA and a supported subset of Netgen VOL.
+- Publish exchange bundles with exact STEP bytes, units, provenance, per-file
+  checksums and a CAD-to-export group map.
+- Write and verify named MSH 4.1 physical groups. Verify legacy PAACS MSH exports.
+- Fix Quad9 and Hex27 output and archive budgeting in Python mesh inspection.
+
 ## 1.2.2
 
 - Expose explicit CAD mesh dimension, family, method, order and geometry in

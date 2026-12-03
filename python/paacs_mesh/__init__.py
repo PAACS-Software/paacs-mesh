@@ -56,6 +56,7 @@ from .workflow import (  # noqa: E402
     run_recipe, run_saved_recipe, save_recipe,
 )
 from .diagnostics import capabilities, diagnose, format_diagnostics  # noqa: E402
+from .exchange import publish_exchange, verify_exchange_bundle  # noqa: E402
 from .mesh_inspection import MeshInspection, inspect_mesh, open_mesh  # noqa: E402
 from .mesh_archive import InspectionError  # noqa: E402
 from .mesh_comparison import compare_meshes  # noqa: E402
@@ -71,7 +72,7 @@ __all__ = [
     "MeshInspection", "InspectionError", "inspect_mesh", "open_mesh",
     "compare_meshes", "visualize_mesh",
     "query_facial_proximity",
-    "audit_archive", "verify_export",
+    "audit_archive", "verify_export", "publish_exchange", "verify_exchange_bundle",
 ]
 
 try:

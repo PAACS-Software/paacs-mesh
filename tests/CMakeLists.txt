@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 find_package(Boost 1.74 CONFIG QUIET)
-foreach(check IN ITEMS linear_jacobians quadratic_volume_audit exchange_verification)
+foreach(check IN ITEMS linear_jacobians quadratic_volume_audit exchange_verification mdpa_writer)
     add_executable(paacs-${check} ${check}.cpp)
     target_link_libraries(paacs-${check} PRIVATE PAACS::mesh)
     add_test(NAME paacs.mesh.${check} COMMAND paacs-${check})

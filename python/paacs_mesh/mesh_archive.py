@@ -182,11 +182,12 @@ class ArchiveView:
         if isinstance(source, Mesh):
             if source.node_count > self.max_nodes or source.cell_count > self.max_cells:
                 raise InspectionError("count_budget", "Native mesh counts exceed inspection limits")
-            if source.node_count + 11 * source.cell_count > self.max_work:
+            connectivity = source._connectivity_count
+            if source.node_count + source.cell_count + connectivity > self.max_work:
                 raise InspectionError("work_budget", "Native snapshot exceeds its conservative traversal allowance")
-            # Every supported cell has at most ten connectivity indices. Bound
-            # the native serialization before it allocates its encoded buffer.
-            estimate = 40 + 32 * source.node_count + 92 * source.cell_count
+            # Bound native serialization before allocating its encoded buffer.
+            estimate = (HEADER.size + NODE.size * source.node_count
+                        + CELL.size * source.cell_count + 8 * connectivity)
             if estimate * 2 > self.max_bytes:
                 raise InspectionError("memory_budget", "Native snapshot exceeds max_bytes",
                                       details={"snapshot_upper_bound": estimate})

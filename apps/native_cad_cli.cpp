@@ -6,6 +6,8 @@
 #include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/geometry/CadMeshSelection.hpp"
 #include "paacs/algo/Meshers.hpp"
+#include "paacs/io/MdpaWriter.hpp"
+#include "paacs/io/VolWriter.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include "NumberArgument.hpp"
 #include <algorithm>
@@ -667,7 +669,7 @@ int runNativeCadCli(int argc,char** argv) {
                   << "  --source-face TAG --target-face TAG --divisions U V W --grading U V W\n"
                   << "  --wall-face TAG --first-layer-height H --layer-count N --layer-growth R\n"
                   << "  --fit-layers-to-gap\n"
-                  << "  --output-format archive|vtk|msh --report-json\n";
+                  << "  --output-format archive|vtk|msh|mdpa|vol --report-json\n";
         return 0;
     }
     try {
@@ -792,8 +794,9 @@ int runNativeCadCli(int argc,char** argv) {
             else if (a == "--geometry" && i + 1 < argc) { mapping = argv[++i]; explicitSelection = true; }
             else if (a == "--output-format" && i + 1 < argc) {
                 const std::string_view format = argv[++i];
-                if (format != "archive" && format != "vtk" && format != "msh")
-                    throw std::invalid_argument("output format must be archive, vtk or msh");
+                if (format != "archive" && format != "vtk" && format != "msh" &&
+                    format != "mdpa" && format != "vol")
+                    throw std::invalid_argument("output format must be archive, vtk, msh, mdpa or vol");
                 outputFormat = format;
             }
             else if ((a == "--source-face" || a == "--target-face") && i + 1 < argc) {
@@ -866,8 +869,12 @@ int runNativeCadCli(int argc,char** argv) {
         } else {
             try {
                 if (outputFormat == "vtk") paacs::io::writeVtkFile(mesh, argv[3], false);
-                else paacs::io::writeMshFile(mesh, argv[3]);
+                else if (outputFormat == "msh") paacs::io::writeMshFile(mesh, argv[3]);
+                else if (outputFormat == "mdpa") paacs::io::writeMdpaFile(mesh, argv[3]);
+                else paacs::io::writeVolFile(mesh, argv[3]);
                 outputPublished = true;
+            } catch (const std::invalid_argument& error) {
+                std::cerr << error.what() << '\n';
             } catch (const std::runtime_error& error) {
                 std::cerr << error.what() << '\n';
             }

@@ -16,7 +16,7 @@ import tempfile
 import time
 
 from ._cad_common import bounds, integer, json_copy, json_text, number, sequence
-from .mesh_archive import ArchiveView, CELL_NAMES, InspectionError, atomic_stream, file_hash
+from .mesh_archive import ArchiveView, CELL_NAMES, CELL_WIDTHS, InspectionError, atomic_stream, file_hash
 from .quality_metrics import METRIC_CONVENTIONS, tet4_metrics
 
 
@@ -541,13 +541,13 @@ class MeshInspection:
         yield f"POINTS {self.node_count} double\n"
         for node in range(self.node_count):
             yield " ".join(format(v, ".17g") for v in self._archive.node(node)[0]) + "\n"
-        total = sum((1 + width) * count for width, count in zip((2, 3, 3, 6, 4, 4, 10, 6, 8, 5), self._archive.type_counts))
+        total = sum((1 + width) * count for width, count in zip(CELL_WIDTHS, self._archive.type_counts))
         yield f"CELLS {self.cell_count} {total}\n"
         for index in range(self.cell_count):
             _, nodes, _ = self._archive.cell(index)
             yield str(len(nodes)) + " " + " ".join(map(str, nodes)) + "\n"
         yield f"CELL_TYPES {self.cell_count}\n"
-        types = (3, 21, 5, 22, 9, 10, 24, 13, 12, 14)
+        types = (3, 21, 5, 22, 9, 10, 24, 13, 12, 14, 28, 29)
         for index in range(self.cell_count):
             yield str(types[self._archive.cell(index)[0]]) + "\n"
         yield f"CELL_DATA {self.cell_count}\n"

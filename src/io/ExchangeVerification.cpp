@@ -70,6 +70,17 @@ public:
         if (token() != expected) fail(Reason::Malformed);
     }
 
+    bool oneOf(std::string_view first, std::string_view second) {
+        const auto actual = token();
+        if (actual == first) return true;
+        if (actual == second) return false;
+        fail(Reason::Malformed);
+    }
+
+    void matchText(std::string_view expected) {
+        if (token() != expected) fail(Reason::MeshMismatch);
+    }
+
     void endRecord() {
         skipHorizontalSpace();
         if (peek() == eof) fail(Reason::Truncated);
@@ -381,9 +392,24 @@ struct MshRow {
     auto operator<=>(const MshRow&) const = default;
 };
 
-Entity mshEntity(Classification source) noexcept {
+Entity legacyMshEntity(Classification source) noexcept {
     return {source.dim < 0 ? 3 : source.dim, source.tag < 0 ? 1 : source.tag};
 }
+
+struct MshBounds {
+    Vec3 lower{}, upper{};
+    bool initialized = false;
+
+    void add(const Vec3& p, int dimension) noexcept {
+        if (!initialized) {
+            lower = upper = p;
+            initialized = true;
+        } else if (dimension != 0) {
+            lower = {std::min(lower.x, p.x), std::min(lower.y, p.y), std::min(lower.z, p.z)};
+            upper = {std::max(upper.x, p.x), std::max(upper.y, p.y), std::max(upper.z, p.z)};
+        }
+    }
+};
 
 template<class Visit>
 std::uint64_t visitBlocks(std::span<const MshRow> rows, Visit visit) {
@@ -405,52 +431,157 @@ void verifyMsh(const Mesh& mesh, Reader& read, const ExchangeVerificationLimits&
     read.line("$MeshFormat");
     read.line("4.1 0 8");
     read.line("$EndMeshFormat");
+    read.field("msh_entities");
+    const bool physicalNames = read.oneOf("$PhysicalNames", "$Entities");
+    read.endRecord();
     const auto nodeCount = static_cast<std::uint64_t>(mesh.nodeCount());
     const auto cellCount = static_cast<std::uint64_t>(mesh.cellCount());
-    const auto rowBudget = std::min(limits.maximumTemporaryBytes,
-        static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)())) /
-        (sizeof(MshRow) + sizeof(Entity));
+    const auto temporaryLimit = std::min(limits.maximumTemporaryBytes,
+        static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)()));
+    constexpr auto rowBytes = sizeof(MshRow) + sizeof(Entity);
+    const auto rowBudget = temporaryLimit / rowBytes;
     if (nodeCount > rowBudget || cellCount > rowBudget - nodeCount)
         throw Failure{Reason::ResourceLimit, "msh_index"};
 
     std::vector<MshRow> nodes, cells;
     std::vector<Entity> entities;
+    std::array<bool, 4> needsDefault{};
+    std::array<int, 4> defaultTags{};
+    const auto fullyClassified = [](Classification value) {
+        return value.dim >= 0 && value.tag > 0;
+    };
     nodes.reserve(static_cast<std::size_t>(nodeCount));
     cells.reserve(static_cast<std::size_t>(cellCount));
     entities.reserve(static_cast<std::size_t>(nodeCount + cellCount));
+    auto registerEntity = [&](Classification value, int inferredDimension, Index id, bool node) {
+        const char* field = node ? "msh_node_entity" : "msh_cell_entity";
+        if (!physicalNames) {
+            const auto legacy = legacyMshEntity(value);
+            if (legacy.tag <= 0 || (!node && legacy.dimension != inferredDimension))
+                throw Failure{Reason::InvalidReference, field, id};
+            entities.push_back(legacy);
+        } else {
+            const auto dimension = value.dim >= 0 ? value.dim : inferredDimension;
+            if (!node && dimension != inferredDimension)
+                throw Failure{Reason::InvalidReference, field, id};
+            if (fullyClassified(value))
+                entities.push_back({dimension, value.tag});
+            else
+                needsDefault[static_cast<std::size_t>(dimension)] = true;
+        }
+    };
+    for (Index id = 0; id < mesh.nodeCount(); ++id)
+        registerEntity(mesh.nodeClass(id), 3, id, true);
+    for (Index id = 0; id < mesh.cellCount(); ++id) {
+        const auto& cell = mesh.cell(id);
+        registerEntity(cell.onEntity, formatIds(cell.type).dimension, id, false);
+    }
+    std::sort(entities.begin(), entities.end());
+    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    if (physicalNames) {
+        for (int dimension = 0; dimension < 4; ++dimension) {
+            if (!needsDefault[static_cast<std::size_t>(dimension)]) continue;
+            auto entry = std::lower_bound(entities.begin(), entities.end(), Entity{dimension, 1});
+            int firstFree = 1;
+            while (entry != entities.end() && *entry == Entity{dimension, firstFree}) {
+                if (firstFree == (std::numeric_limits<int>::max)())
+                    throw Failure{Reason::ResourceLimit, "msh_entity_tags"};
+                ++firstFree;
+                ++entry;
+            }
+            defaultTags[static_cast<std::size_t>(dimension)] = firstFree;
+            entities.insert(entry, {dimension, firstFree});
+        }
+    }
+    auto entityFor = [&](Classification value, int inferredDimension) {
+        if (!physicalNames) return legacyMshEntity(value);
+        const auto dimension = value.dim >= 0 ? value.dim : inferredDimension;
+        return Entity{dimension, fullyClassified(value)
+            ? value.tag : defaultTags[static_cast<std::size_t>(dimension)]};
+    };
+    auto isPhysical = [&](Entity value) {
+        return physicalNames && value.tag != defaultTags[static_cast<std::size_t>(value.dimension)];
+    };
+
+    std::vector<MshBounds> bounds;
+    if (physicalNames) {
+        const auto available = temporaryLimit - (nodeCount + cellCount) * rowBytes;
+        if (entities.size() > available / sizeof(MshBounds))
+            throw Failure{Reason::ResourceLimit, "msh_entity_bounds"};
+        bounds.resize(entities.size());
+    }
+    auto entityBounds = [&](Entity value) -> MshBounds& {
+        const auto index = std::lower_bound(entities.begin(), entities.end(), value) - entities.begin();
+        return bounds[static_cast<std::size_t>(index)];
+    };
     for (Index id = 0; id < mesh.nodeCount(); ++id) {
-        const auto entity = mshEntity(mesh.nodeClass(id));
-        if (entity.tag <= 0) throw Failure{Reason::InvalidReference, "msh_node_entity", id};
+        const auto entity = entityFor(mesh.nodeClass(id), 3);
         nodes.push_back({entity, 0, id});
-        entities.push_back(entity);
+        if (physicalNames) entityBounds(entity).add(mesh.node(id), entity.dimension);
     }
     for (Index id = 0; id < mesh.cellCount(); ++id) {
         const auto& cell = mesh.cell(id);
         const auto ids = formatIds(cell.type);
-        const auto entity = mshEntity(cell.onEntity);
-        if (entity.tag <= 0 || entity.dimension != ids.dimension)
-            throw Failure{Reason::InvalidReference, "msh_cell_entity", id};
+        const auto entity = entityFor(cell.onEntity, ids.dimension);
         cells.push_back({entity, ids.msh, id});
-        entities.push_back(entity);
+        if (physicalNames) {
+            auto& box = entityBounds(entity);
+            const auto* connectivity = mesh.cellNodes(id);
+            const auto width = mesh::nodesPerCell(cell.type);
+            for (int i = 0; i < width; ++i) box.add(mesh.node(connectivity[i]), entity.dimension);
+        }
     }
     std::sort(nodes.begin(), nodes.end());
     std::sort(cells.begin(), cells.end());
-    std::sort(entities.begin(), entities.end());
-    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    if (physicalNames) {
+        read.field("msh_physical_names");
+        read.match(static_cast<std::uint64_t>(std::count_if(entities.begin(), entities.end(), isPhysical)));
+        read.endRecord();
+        constexpr std::array<std::string_view, 4> types{"VERTEX", "EDGE", "FACE", "BODY"};
+        for (const auto entity : entities) {
+            if (!isPhysical(entity)) continue;
+            read.match(entity.dimension);
+            read.match(entity.tag);
+            std::string expected = "\"CAD_";
+            expected += types[static_cast<std::size_t>(entity.dimension)];
+            expected += '_' + std::to_string(entity.tag) + '"';
+            read.matchText(expected);
+            read.endRecord();
+        }
+        read.expect("$EndPhysicalNames");
+        read.endRecord();
+        read.field("msh_entities");
+        read.expect("$Entities");
+        read.endRecord();
+    }
 
     read.field("msh_entities");
-    read.expect("$Entities");
-    read.endRecord();
     std::array<std::uint64_t, 4> perDimension{};
     for (const auto& entity : entities)
         ++perDimension[static_cast<std::size_t>(entity.dimension)];
     for (auto count : perDimension) read.match(count);
     read.endRecord();
-    for (const auto& entity : entities) {
+    auto matchPoint = [&](const Vec3& value) {
+        read.matchCoordinate(value.x);
+        read.matchCoordinate(value.y);
+        read.matchCoordinate(value.z);
+    };
+    for (std::size_t i = 0; i < entities.size(); ++i) {
+        const auto entity = entities[i];
+        read.field("msh_entities");
         read.match(entity.tag);
-        const int coordinates = entity.dimension == 0 ? 3 : 6;
-        for (int index = 0; index < coordinates; ++index) read.match(0.0);
-        read.match(0); // No physical groups in the current writer.
+        if (physicalNames) {
+            read.field("msh_entity_bounds");
+            matchPoint(bounds[i].lower);
+            if (entity.dimension != 0) matchPoint(bounds[i].upper);
+        } else {
+            const int coordinates = entity.dimension == 0 ? 3 : 6;
+            for (int index = 0; index < coordinates; ++index) read.match(0.0);
+        }
+        read.field("msh_entity_physical");
+        read.match(isPhysical(entity) ? 1 : 0);
+        if (isPhysical(entity)) read.match(entity.tag);
+        read.field("msh_entities");
         if (entity.dimension != 0) read.match(0); // No bounding entities.
         read.endRecord();
     }
@@ -465,7 +596,7 @@ void verifyMsh(const Mesh& mesh, Reader& read, const ExchangeVerificationLimits&
     read.endRecord();
     read.match(countBlocks(nodes));
     read.match(nodeCount);
-    read.match(std::uint64_t{1});
+    read.match(std::uint64_t{physicalNames && nodeCount == 0 ? 0U : 1U});
     read.match(nodeCount);
     read.endRecord();
     visitBlocks(nodes, [&](std::span<const MshRow> block) {
@@ -486,7 +617,8 @@ void verifyMsh(const Mesh& mesh, Reader& read, const ExchangeVerificationLimits&
             ++out.nodesChecked;
             ++out.nodeClassificationsChecked;
             const auto source = mesh.nodeClass(row.id);
-            if (source.dim < 0 || source.tag < 0) ++out.defaultedNodeClassifications;
+            if (physicalNames ? !fullyClassified(source) : source.dim < 0 || source.tag < 0)
+                ++out.defaultedNodeClassifications;
         }
     });
     read.field("msh_nodes");
@@ -498,7 +630,7 @@ void verifyMsh(const Mesh& mesh, Reader& read, const ExchangeVerificationLimits&
     read.endRecord();
     read.match(countBlocks(cells));
     read.match(cellCount);
-    read.match(std::uint64_t{1});
+    read.match(std::uint64_t{physicalNames && cellCount == 0 ? 0U : 1U});
     read.match(cellCount);
     read.endRecord();
     std::uint64_t elementId = 1;
@@ -523,7 +655,9 @@ void verifyMsh(const Mesh& mesh, Reader& read, const ExchangeVerificationLimits&
             read.endRecord();
             ++out.cellsChecked;
             ++out.cellClassificationsChecked;
-            if (cell.onEntity.dim < 0 || cell.onEntity.tag < 0) ++out.defaultedCellClassifications;
+            if (physicalNames ? !fullyClassified(cell.onEntity)
+                              : cell.onEntity.dim < 0 || cell.onEntity.tag < 0)
+                ++out.defaultedCellClassifications;
         }
     });
     read.field("msh_elements");

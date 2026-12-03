@@ -43,15 +43,15 @@ def capabilities():
         "units": {"length": "mm", "volume": "mm3"},
         "operations": ["inspect", "select_faces", "preview", "body_relations", "mesh", "diagnose", "run_recipe", "publish_result",
                        "inspect_mesh", "query_facial_proximity", "visualize_mesh", "compare_meshes",
-                       "audit_archive", "verify_export"],
+                       "audit_archive", "verify_export", "publish_exchange", "verify_exchange_bundle"],
         "cli_commands": ["capabilities", "inspect", "run", "diagnose", "inspect-mesh", "visualize",
-                         "compare", "audit", "verify-export"],
+                         "compare", "audit", "verify-export", "verify-bundle"],
         "mesh_qualification": {
             "archive_volume_families": ["Tet4", "Tet10", "Prism6", "Pyramid5", "Hex8", "Hex27"],
             "whole_cell_jacobians": True,
             "export_readback": ["PAACS legacy VTK ASCII", "PAACS MSH 4.1 ASCII"],
         },
-        "input_formats": ["STEP"], "output_formats": ["VTK", "MSH 4.1", "paacsmesh"],
+        "input_formats": ["STEP"], "output_formats": ["VTK", "MSH 4.1", "MDPA", "VOL", "paacsmesh"],
         "step_volume_cell_families": ["Tet4", "Tet10", "Prism6", "Hex8", "Hex27", "Pyramid5"],
         "mesh_selection": {
             "dimensions": ["curve", "surface", "volume"],

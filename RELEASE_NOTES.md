@@ -1,31 +1,25 @@
-# PAACS Mesh 1.2.2
+# PAACS Mesh 1.2.3
 
-The STEP CLI and Python API can request an output dimension, cell family,
-meshing method and element order. Volume Tet4 remains the default. Each
-explicit method has documented geometry requirements.
-[STEP mesh choices](docs/CAD_MESH_SELECTION.md)
+Version 1.2.3 adds mesh exchange for CAD-backed models.
+[Mesh exchange guide](docs/MESH_EXCHANGE.md)
 
-- Native Tet10 elevation provides straight-sided and CAD-curved geometry.
-  It preserves shared midside nodes and certifies the Jacobian throughout
-  each element before publication.
-- Selected circular CAD walls can use Prism6 layers and a conforming Tet4 core.
-  Reports give the achieved layer schedule for each patch. Uniform annular
-  gaps can use an opt-in reduction in the number of complete layers.
-- Verified mapped blocks and straight annular sweeps accept source and target
-  face tags, division counts and grading. Hex27 elevation adds shared edge
-  and face nodes and a volume node per cell. Verified annuli also offer curved
-  quadratic geometry.
-- Tagged curve, surface and volume outputs can be written as VTK, MSH 4.1 or a
-  native archive. Native archive format v1 now includes cell codes for Quad9
-  and Hex27. Archives using those codes require a compatible reader.
-- The native qualification commands recheck local volume topology and
-  whole-element Jacobians from a saved archive. They also compare PAACS VTK
-  and MSH exports against that archive. External solver import and solution
-  accuracy require separate qualification. [Mesh qualification](docs/MESH_QUALIFICATION.md)
+- Kratos MDPA writes typed connectivity, including Hex27 in Kratos order,
+  and named CAD submodel parts. Clients can supply registered element and
+  condition types for the receiving application.
+- Netgen VOL writes the supported volume and boundary families with named
+  domains and face groups. The writer refuses unsupported orders and
+  interfaces before publishing.
+- Exchange bundles include the exact source STEP file, native archive,
+  chosen exchange file, units, provenance, CAD-to-export group mapping,
+  and per-file checksums.
+- Gmsh MSH 4.1 writes named physical groups and checks them during native
+  readback. Readback also supports earlier PAACS MSH files.
+- Python inspection VTK supports Quad9 and Hex27 and uses the mesh's actual
+  connectivity count to admit archive snapshots.
 
 ## Compatibility and release checks
 
-The source, SDK, CLI and Python distribution use version `1.2.2`. Rebuild
+The source, SDK, CLI and Python distribution use version `1.2.3`. Rebuild
 downstream C++ applications with matching headers, libraries and toolchain.
 The optional OCCT adapter provides STEP support and the C bridge uses ABI v1.
 
@@ -41,5 +35,5 @@ coverage. The staged Python pipeline introduced in 1.2.1 continues to
 support uniform sizing and native conforming Tet4 construction on one original
 solid. [Native CAD guide](docs/NATIVE_CAD.md) · [Pipeline guide](docs/PIPELINE.md)
 
-[1.2.1 release notes](https://github.com/PAACS-Software/paacs-mesh/blob/v1.2.1/RELEASE_NOTES.md)
+[1.2.2 release notes](https://github.com/PAACS-Software/paacs-mesh/blob/v1.2.2/RELEASE_NOTES.md)
 · [Changelog](CHANGELOG.md)

@@ -1423,22 +1423,44 @@ std::optional<ReloadedMesh> reloadMsh(const std::string& path) {
 }
 
 ReloadedMesh exportProjection(const mesh::Mesh& source,bool volumeOnly,
-                              bool nodeClasses) {
+                              bool msh) {
     ReloadedMesh result;
-    result.hasNodeClasses=nodeClasses;
+    result.hasNodeClasses=msh;
+    std::array<int,4> ungrouped{1,1,1,1};
+    if (msh) {
+        std::set<std::pair<int,int>> physical;
+        const auto reserve = [&](mesh::Classification c) {
+            if (c.dim >= 0 && c.tag > 0) physical.emplace(c.dim,c.tag);
+        };
+        for (Index i=0;i<source.nodeCount();++i) reserve(source.nodeClass(i));
+        for (Index i=0;i<source.cellCount();++i) reserve(source.cell(i).onEntity);
+        // A CAD group keeps its positive ID. The first missing ID is the
+        // unclassified entity for that dimension.
+        for (const auto& [dim,tag]:physical)
+            if (ungrouped.at(static_cast<std::size_t>(dim))==tag)
+                ++ungrouped.at(static_cast<std::size_t>(dim));
+    }
+    const auto exported = [&](mesh::Classification c,int naturalDimension) {
+        if (!msh || (c.dim >= 0 && c.tag > 0)) return c;
+        const auto dim = c.dim >= 0 ? c.dim : naturalDimension;
+        return mesh::Classification{dim,ungrouped.at(static_cast<std::size_t>(dim))};
+    };
     result.nodes.reserve(static_cast<std::size_t>(source.nodeCount()));
     result.nodeClasses.reserve(static_cast<std::size_t>(source.nodeCount()));
     for (Index i=0;i<source.nodeCount();++i) {
         result.nodes.push_back(source.node(i));
         result.nodeClasses.push_back(
-            nodeClasses?source.nodeClass(i):mesh::Classification{});
+            msh?exported(source.nodeClass(i),3):mesh::Classification{});
     }
     for (Index i=0;i<source.cellCount();++i) {
         const auto cell=source.cell(i);
         if (volumeOnly&&cell.type!=mesh::CellType::Tet4) continue;
         ReloadedCell row;
         row.type=cell.type;
-        row.classification=cell.onEntity;
+        int naturalDimension = 3;
+        if (cell.type == mesh::CellType::Line2) naturalDimension = 1;
+        if (cell.type == mesh::CellType::Tri3) naturalDimension = 2;
+        row.classification=exported(cell.onEntity,naturalDimension);
         const auto count=mesh::nodesPerCell(cell.type);
         row.nodes.assign(source.cellNodes(i),source.cellNodes(i)+count);
         result.cells.push_back(std::move(row));

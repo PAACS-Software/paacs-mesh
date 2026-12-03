@@ -1065,17 +1065,43 @@ std::optional<ReloadMesh> reloadHighOrderMsh(const std::string& path) {
 }
 
 ReloadMesh expectedReload(const mesh::Mesh& source,bool volumeOnly,
-                          bool classes) {
+                          bool msh) {
     ReloadMesh out;out.nodes.reserve(static_cast<std::size_t>(source.nodeCount()));
     out.nodeClasses.reserve(static_cast<std::size_t>(source.nodeCount()));
+    std::array<int,4> ungrouped{1,1,1,1};
+    if (msh) {
+        std::set<std::pair<int,int>> physical;
+        const auto reserve = [&](mesh::Classification c) {
+            if (c.dim >= 0 && c.tag > 0) physical.emplace(c.dim,c.tag);
+        };
+        for (Index i=0;i<source.nodeCount();++i) reserve(source.nodeClass(i));
+        for (Index i=0;i<source.cellCount();++i) reserve(source.cell(i).onEntity);
+        for (const auto& [dim,tag]:physical)
+            if (ungrouped.at(static_cast<std::size_t>(dim))==tag)
+                ++ungrouped.at(static_cast<std::size_t>(dim));
+    }
+    const auto exported = [&](mesh::Classification c,int naturalDimension) {
+        if (!msh || (c.dim >= 0 && c.tag > 0)) return c;
+        const auto dim = c.dim >= 0 ? c.dim : naturalDimension;
+        return mesh::Classification{dim,ungrouped.at(static_cast<std::size_t>(dim))};
+    };
     for(Index i=0;i<source.nodeCount();++i){
         out.nodes.push_back(source.node(i));
-        out.nodeClasses.push_back(classes?source.nodeClass(i):mesh::Classification{});}
+        out.nodeClasses.push_back(msh?exported(source.nodeClass(i),3):mesh::Classification{});}
     for(Index i=0;i<source.cellCount();++i){const auto c=source.cell(i);
         if(volumeOnly&&c.type!=mesh::CellType::Tet10)continue;
-        ReloadCell row;row.type=c.type;row.cls=c.onEntity;
+        ReloadCell row;row.type=c.type;row.cls=exported(c.onEntity,cellDimension(c.type));
         row.nodes.assign(source.cellNodes(i),source.cellNodes(i)+mesh::nodesPerCell(c.type));
-        out.cells.push_back(std::move(row));}return out;
+        out.cells.push_back(std::move(row));
+    }
+    if (msh) {
+        // The MSH blocks group these three types by dimension and entity.
+        // Keep original element order within a block.
+        std::stable_sort(out.cells.begin(),out.cells.end(),[](const auto& a,const auto& b) {
+            return std::pair{a.cls.dim,a.cls.tag}<std::pair{b.cls.dim,b.cls.tag};
+        });
+    }
+    return out;
 }
 bool sameReload(const ReloadMesh& a,const ReloadMesh& b) noexcept {
     if(a.nodes.size()!=b.nodes.size()||a.nodeClasses.size()!=b.nodeClasses.size()||

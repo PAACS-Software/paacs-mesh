@@ -177,12 +177,26 @@ void checkMsh(const mesh::Mesh& mesh, const std::filesystem::path& directory) {
             "full MSH did not verify");
     require(io::verifyMeshExchange(mesh, path).completed, "case-insensitive MSH suffix");
     const auto bytes = contents(path);
+    for (std::string_view name : {
+            "0 40 \"CAD_VERTEX_40\"\n", "1 8 \"CAD_EDGE_8\"\n",
+            "2 47 \"CAD_FACE_47\"\n", "3 40 \"CAD_BODY_40\"\n"})
+        require(bytes.find(name) != std::string::npos, "missing dimension-scoped physical name");
+    checkFailure(mesh, mutated, replace(bytes, "\"CAD_FACE_47\"", "\"CAD_FACE_46\""),
+                 ExchangeVerificationReason::MeshMismatch, "msh_physical_names");
+    checkFailure(mesh, mutated, replace(bytes, "$PhysicalNames\n22\n", "$PhysicalNames\n21\n"),
+                 ExchangeVerificationReason::MeshMismatch, "msh_physical_names");
+    checkFailure(mesh, mutated, replace(bytes, " 1 47 0\n", " 1 46 0\n"),
+                 ExchangeVerificationReason::MeshMismatch, "msh_entity_physical");
+    checkFailure(mesh, mutated, replace(bytes, "\n40 -0 ", "\n40 0 "),
+                 ExchangeVerificationReason::MeshMismatch, "msh_entity_bounds");
     checkFailure(mesh, mutated, swapSlots(bytes, "\n3 41 11 1\n", 8, 9),
                  ExchangeVerificationReason::MeshMismatch, "connectivity", 1);
     checkFailure(mesh, mutated, swapSlots(bytes, "\n3 40 12 1\n", 21, 22),
                  ExchangeVerificationReason::MeshMismatch, "connectivity", 0);
     checkFailure(mesh, mutated, replace(bytes, "\n3 41 11 1\n", "\n3 42 11 1\n"),
                  ExchangeVerificationReason::MeshMismatch, "msh_element_entity", 1);
+    checkFailure(mesh, mutated, replace(bytes, "\n0 40 0 2\n", "\n0 41 0 2\n"),
+                 ExchangeVerificationReason::MeshMismatch, "msh_node_entity", 0);
     checkFailure(mesh, mutated, bytes.substr(0, bytes.find("$EndElements")),
                  ExchangeVerificationReason::Truncated, "msh_elements");
     const auto invalid = io::verifyMeshExchange(mesh, directory / "mesh.stl");
@@ -208,6 +222,44 @@ void checkMsh(const mesh::Mesh& mesh, const std::filesystem::path& directory) {
     require(defaults.completed && defaults.defaultedNodeClassifications == 4 &&
                 defaults.defaultedCellClassifications == 1,
             "available MSH default classifications not reported");
+    require(contents(path).find("$PhysicalNames\n0\n$EndPhysicalNames\n") != std::string::npos,
+            "default classifications acquired CAD group names");
+
+    // Older PAACS writers used a zero bounds placeholder and no named groups.
+    write(path, "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n"
+                "$Entities\n0 0 0 1\n1 0 0 0 0 0 0 0 0\n$EndEntities\n"
+                "$Nodes\n1 4 1 4\n3 1 0 4\n1\n2\n3\n4\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n$EndNodes\n"
+                "$Elements\n1 1 1 1\n3 1 4 1\n1 1 2 3 4\n$EndElements\n");
+    const auto old = io::verifyMeshExchange(unclassified, path);
+    require(old.completed && old.defaultedNodeClassifications == 4 &&
+                old.defaultedCellClassifications == 1, "legacy MSH no longer verifies");
+
+    mesh::Mesh mixed;
+    mixed.addNode({0,0,0}, {0,1});
+    mixed.addNode({1,0,0}, {1,1});
+    mixed.addNode({0,1,0}, {2,0});
+    mixed.addNode({0,0,1}, {3,1});
+    mixed.addNode({0,2,0}, {2,1});
+    mixed.addCell(CellType::Tet4, {0,1,2,3}, {3,1});
+    mixed.addCell(CellType::Tet4, {0,1,2,3}, {3,0});
+    mixed.addCell(CellType::Tri3, {0,1,2});
+    io::writeMshFile(mixed, path);
+    const auto mixedCheck = io::verifyMeshExchange(mixed, path);
+    require(mixedCheck.completed && mixedCheck.defaultedNodeClassifications == 1 &&
+                mixedCheck.defaultedCellClassifications == 2,
+            "mixed CAD and unclassified entities did not verify");
+    const auto mixedText = contents(path);
+    require(mixedText.find("3 1 \"CAD_BODY_1\"\n") != std::string::npos &&
+                mixedText.find("CAD_BODY_2") == std::string::npos &&
+                mixedText.find("CAD_FACE_2") == std::string::npos &&
+                mixedText.find("\n3 2 4 1\n") != std::string::npos &&
+                mixedText.find("\n2 2 2 1\n") != std::string::npos,
+            "default records did not receive distinct ungrouped IDs");
+    checkFailure(mixed, mutated, replace(mixedText, "\n3 2 4 1\n", "\n3 1 4 1\n"),
+                 ExchangeVerificationReason::MeshMismatch, "msh_element_entity", 1);
+
+    io::writeMshFile({}, path);
+    require(io::verifyMeshExchange({}, path).completed, "empty MSH did not verify");
 }
 } // namespace
 

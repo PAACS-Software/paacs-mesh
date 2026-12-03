@@ -18,6 +18,8 @@
 #include "paacs/geometry/CadBoundaryExport.hpp"
 #include "paacs/geometry/OcctPreview.hpp"
 #include "paacs/io/ExchangeVerification.hpp"
+#include "paacs/io/MdpaWriter.hpp"
+#include "paacs/io/VolWriter.hpp"
 #include "paacs/mesh/VolumeMeshQualification.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include "paacs/sdk/Version.hpp"
@@ -34,6 +36,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1132,18 +1135,28 @@ struct MeshResult {
         return destination;
     }
 
-    void writeVtk(const fs::path& path, bool volumeOnly) const {
+    template<class Writer>
+    void writeExchange(const fs::path& path, Writer writer) const {
         const auto destination = outputPath(path);
         std::string message;
+        const char* reason = "io_error";
         { py::gil_scoped_release release;
-          try { io::writeVtkFile(value, destination, volumeOnly); }
+          try { writer(destination); }
           catch (const std::bad_alloc&) { throw; }
+          catch (const std::invalid_argument& error) {
+              message = error.what();
+              reason = "invalid_request";
+          }
           catch (const std::exception& error) { message = error.what(); }
         }
         if (!message.empty()) {
             py::dict r; r["path"] = utf8(destination); r["detail"] = message;
-            fail(exportError, "export", "io_error", std::move(r));
+            fail(exportError, "export", reason, std::move(r));
         }
+    }
+
+    void writeVtk(const fs::path& path, bool volumeOnly) const {
+        writeExchange(path, [&](const fs::path& destination) { io::writeVtkFile(value, destination, volumeOnly); });
     }
 
     void writeArchive(const fs::path& path) const {
@@ -1162,17 +1175,53 @@ struct MeshResult {
     }
 
     void writeMsh(const fs::path& path) const {
-        const auto destination = outputPath(path);
-        std::string message;
-        { py::gil_scoped_release release;
-          try { io::writeMshFile(value, destination); }
-          catch (const std::bad_alloc&) { throw; }
-          catch (const std::exception& error) { message = error.what(); }
+        writeExchange(path, [&](const fs::path& destination) { io::writeMshFile(value, destination); });
+    }
+
+    using MdpaTypes = std::optional<std::map<std::string, std::string>>;
+
+    void writeMdpa(const fs::path& path, const MdpaTypes& elementTypes, const MdpaTypes& conditionTypes) const {
+        const auto convert = [](const MdpaTypes& input) {
+            std::map<mesh::CellType, std::string> result;
+            if (!input) return result;
+            using namespace paacs::python::numpy_detail;
+            for (const auto& [kind, name] : *input) {
+                const auto match = std::ranges::find(cellNames, std::string_view(kind));
+                if (match == cellNames.end()) throw py::value_error("unknown MDPA cell type: " + kind);
+                const auto index = static_cast<std::size_t>(match - cellNames.begin());
+                result.emplace(cellTypes[index], name);
+            }
+            return result;
+        };
+        io::MdpaOptions options;
+        options.elementTypes = convert(elementTypes);
+        options.conditionTypes = convert(conditionTypes);
+        writeExchange(path, [&](const fs::path& destination) { io::writeMdpaFile(value, destination, options); });
+    }
+
+    void writeVol(const fs::path& path) const {
+        writeExchange(path, [&](const fs::path& destination) { io::writeVolFile(value, destination); });
+    }
+
+    py::list exchangeClassifications() const {
+        std::map<std::pair<int, int>, std::array<std::uint64_t, 2>> counts;
+        {
+            py::gil_scoped_release release;
+            for (Index i = 0; i < value.nodeCount(); ++i) {
+                const auto& cls = value.nodeClass(i);
+                if (cls.dim >= 0 && cls.dim <= 3 && cls.tag >= 0)
+                    ++counts[{cls.dim, cls.tag}][0];
+            }
+            for (Index i = 0; i < value.cellCount(); ++i) {
+                const auto& cls = value.cell(i).onEntity;
+                if (cls.dim >= 0 && cls.dim <= 3 && cls.tag >= 0)
+                    ++counts[{cls.dim, cls.tag}][1];
+            }
         }
-        if (!message.empty()) {
-            py::dict r; r["path"] = utf8(destination); r["detail"] = message;
-            fail(exportError, "export", "io_error", std::move(r));
-        }
+        py::list result;
+        for (const auto& [key, count] : counts)
+            result.append(py::make_tuple(key.first, key.second, count[0], count[1]));
+        return result;
     }
 
     void write(const fs::path& path) const {
@@ -1182,7 +1231,9 @@ struct MeshResult {
         if (suffix == ".vtk") writeVtk(path, false);
         else if (suffix == ".paacsmesh") writeArchive(path);
         else if (suffix == ".msh") writeMsh(path);
-        else throw py::value_error("output extension must be .vtk, .msh or .paacsmesh");
+        else if (suffix == ".mdpa") writeMdpa(path, std::nullopt, std::nullopt);
+        else if (suffix == ".vol") writeVol(path);
+        else throw py::value_error("output extension must be .vtk, .msh, .mdpa, .vol or .paacsmesh");
     }
 };
 
@@ -1709,6 +1760,7 @@ PYBIND11_MODULE(_native, m) {
         },py::kw_only(),py::arg("max_bytes")=py::int_(16*1024*1024))
         .def_property_readonly("node_count", [](const MeshResult& mesh) { return mesh.value.nodeCount(); })
         .def_property_readonly("cell_count", [](const MeshResult& mesh) { return mesh.value.cellCount(); })
+        .def_property_readonly("_connectivity_count", [](const MeshResult& mesh) { return mesh.value.connectivityCount(); })
         .def_property_readonly("tetrahedron_count", [](const MeshResult& mesh) { return mesh.outcome.quality.tet4; })
         .def_property_readonly("face_tags", [](const MeshResult& mesh) { return mesh.tags(2); })
         .def_property_readonly("body_tags", [](const MeshResult& mesh) { return mesh.tags(3); })
@@ -1720,6 +1772,10 @@ PYBIND11_MODULE(_native, m) {
         .def("write", &MeshResult::write, py::arg("path"))
         .def("write_vtk", &MeshResult::writeVtk, py::arg("path"), py::kw_only(), py::arg("volume_only") = false)
         .def("write_msh", &MeshResult::writeMsh, py::arg("path"))
+        .def("write_mdpa", &MeshResult::writeMdpa, py::arg("path"), py::kw_only(),
+             py::arg("element_types") = py::none(), py::arg("condition_types") = py::none())
+        .def("write_vol", &MeshResult::writeVol, py::arg("path"))
+        .def("_exchange_classifications", &MeshResult::exchangeClassifications)
         .def("audit", [](const MeshResult& mesh, bool requireBoundary, const py::object& maximumTemporaryBytes) {
             mesh::VolumeQualificationLimits limits;
             limits.requireBoundary = requireBoundary;

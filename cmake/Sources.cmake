@@ -73,7 +73,9 @@ set(PAACS_SOURCES
     src/geometry/BuiltinKernel.cpp
     src/geometry/PolyhedralModel.cpp
     src/io/ExchangeVerification.cpp
+    src/io/MdpaWriter.cpp
     src/io/MshWriter.cpp
+    src/io/VolWriter.cpp
     src/io/VtkWriter.cpp
     src/mesh/MeshAudit.cpp
     src/mesh/LinearVolumeAudit.cpp

@@ -1,14 +1,16 @@
 # PAACS Mesh
 
 PAACS Mesh imports STEP geometry, builds audited meshes and exports
-tagged VTK, MSH or native mesh archives. The Python package calls the C++ engine in
+tagged VTK, MSH, MDPA, VOL, or native mesh archives. The Python package calls the C++ engine in
 process and bundles its CAD runtime.
 
 Version 1.2.2 adds explicit STEP mesh choices including Tet10, Prism6 wall
 layers with a Tet4 core, mapped and swept Hex8, and Hex27.
 [STEP mesh choices](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/CAD_MESH_SELECTION.md)
 
-Version **1.2.2** targets regular, **64-bit CPython 3.12–3.15**
+Version **1.2.3** adds [STEP mesh exchange bundles](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/MESH_EXCHANGE.md)
+with an original STEP snapshot, a native archive, an exchange file and a checksummed metadata manifest.
+It targets regular, **64-bit CPython 3.12–3.15**
 on Windows x64 and Windows 11 ARM64, Linux x64/ARM64 with glibc 2.28 or newer,
 and macOS ARM64 with a minimum of macOS 15. The macOS wheels must pass
 installation on macOS 15, 26 and 27.
@@ -22,14 +24,14 @@ and the native regression jobs in
 The [compatibility guide](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/PYTHON_COMPATIBILITY.md)
 records that evidence and the required release checks. Official releases are
 built and qualified from their own immutable tagged source before publication.
-Version 1.2.2 requires fresh qualification from its own source. The matching
+Version 1.2.3 requires fresh qualification from its own source. The matching
 GitHub release carries the publication receipts. Historical PR or earlier
 release results do not substitute for the versioned release checks.
 
 Install the pinned release:
 
 ```sh
-python -m pip install paacs-mesh==1.2.2
+python -m pip install paacs-mesh==1.2.3
 ```
 
 Published 1.2.0 and release-candidate files and tags remain immutable. The earlier
@@ -70,7 +72,7 @@ paacs-mesh inspect part.step --topology --json
 ```
 
 Version 1.2.1 introduced the optional explicit boundary, point-generation and
-volume stages. They are available in 1.2.2.
+volume stages.
 
 ```python
 from paacs_mesh import pipeline

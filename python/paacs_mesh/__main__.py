@@ -14,8 +14,9 @@ from pathlib import Path
 import sys
 
 from . import (
-    BoxSize, CadImportError, ExportError, FaceSize, MeshingError, SelectionError,
-    WorkflowError, InspectionError, compare_meshes, open_mesh, publish_result, read_step, run_saved_recipe,
+    BoxSize, CadImportError, ExportError, FaceSize, IntentError, MeshingError, SelectionError,
+    WorkflowError, InspectionError, compare_meshes, open_mesh, publish_exchange, publish_result,
+    read_step, run_saved_recipe, verify_exchange_bundle,
 )
 from ._cad_common import MAX_JSON_BYTES, json_text, load_json
 from . import audit_archive, verify_export
@@ -27,7 +28,7 @@ from .cad import (_CONSTRUCTION_LIMITS, _DEFAULT_CONSTRUCTION_EFFORT, _DEFAULT_R
 
 
 _COMMANDS = ("capabilities", "inspect", "diagnose", "run", "inspect-mesh", "visualize",
-             "compare", "audit", "verify-export")
+             "compare", "audit", "verify-export", "verify-bundle")
 
 
 def _flush_output():
@@ -126,7 +127,10 @@ def _legacy(argv):
                "Use 'paacs-mesh COMMAND --help' for their options.",
     )
     parser.add_argument("input", type=Path, help="STEP file; transferred to mm")
-    parser.add_argument("output", type=Path, help=".vtk, .msh or .paacsmesh destination")
+    parser.add_argument("output", type=Path,
+                        help="mesh destination (.vtk, .msh, .mdpa, .vol, .paacsmesh) or new bundle directory")
+    parser.add_argument("--bundle-format", choices=("mdpa", "vol", "msh", "vtk"),
+                        help="publish the exchange mesh, native archive, exact STEP and manifest together")
     parser.add_argument("--size", type=float, required=True, help="global target size in mm")
     parser.add_argument("--dimension", choices=("volume", "surface", "curve"), default="volume")
     parser.add_argument("--family", choices=("auto", "tet", "hex", "mixed", "tri", "quad", "line"), default="auto")
@@ -217,10 +221,16 @@ def _legacy(argv):
                               fit_layers_to_gap=args.fit_layers_to_gap,
                               construction_effort=args.construction_effort,
                               **{name: getattr(args, name) for name in _CONSTRUCTION_LIMITS})
-            mesh.write(args.output)
-        _json(mesh.report)
+            if args.bundle_format is None:
+                mesh.write(args.output)
+                report = mesh.report
+            else:
+                bundle = publish_exchange(model, mesh, args.output, format=args.bundle_format)
+                report = {**mesh.report, "exchange_bundle": {
+                    "path": bundle["path"], "format": bundle["format"], "source_sha256": bundle["source_sha256"]}}
+        _json(report)
         return 0
-    except (CadImportError, MeshingError, ExportError) as error:
+    except (CadImportError, MeshingError, ExportError, IntentError, SelectionError, WorkflowError) as error:
         print(json.dumps({"status": "failed", "stage": error.stage,
                           "reason": error.reason, "report": error.report},
                          allow_nan=False), file=sys.stderr)
@@ -253,6 +263,11 @@ def _command_parser(command):
             parser.description = "Compare a PAACS VTK or MSH export to its native archive."
             parser.add_argument("exchange", type=Path, help="PAACS .vtk or .msh export")
             parser.add_argument("--volume-only", action="store_true", help="expect a volume-only VTK export")
+    elif command == "verify-bundle":
+        parser.description = "Verify exchange bundle checksums and perform VTK/MSH mesh readback."
+        parser.add_argument("directory", type=Path, help="exchange bundle directory")
+        parser.add_argument("--max-bytes", type=_resource_cap, default=1 << 30,
+                            help="maximum encoded size of each input file")
     elif command == "capabilities":
         parser.description = "Discover supported operations and their limitations."
     elif command == "inspect":
@@ -453,6 +468,9 @@ def _advanced(command, argv):
         args = _command_parser(command).parse_args(argv)
         if command in ("inspect-mesh", "visualize", "compare"):
             return _mesh_command(command, args)
+        if command == "verify-bundle":
+            _json(verify_exchange_bundle(args.directory, max_file_bytes=args.max_bytes))
+            return 0
         if command in ("audit", "verify-export"):
             if command == "audit":
                 report = audit_archive(args.archive, require_boundary=args.require_boundary,
