@@ -120,4 +120,5 @@ void writeVtkFile(const mesh::Mesh& m, const std::filesystem::path& path,
                   bool volumeOnly = false);
 // MSH 4.1 ASCII with entity blocks from mesh classification.
 void writeMsh(const mesh::Mesh& m, const std::string& path);
+void writeMshFile(const mesh::Mesh& m, const std::filesystem::path& path);
 } // namespace paacs::io

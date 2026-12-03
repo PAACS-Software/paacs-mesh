@@ -1694,7 +1694,7 @@ static void testPoolNestedDispatch() {
 
 // ---------------------------------------------------------------------------
 static void testElementTraits() {
-    TEST("topo: M4-B.0 element traits golden reference (all 10 types)");
+    TEST("topo: element traits golden reference");
     using topo::ElementType;
     using topo::FaceShape;
     const auto V = [](const topo::RefCoord& r) {
@@ -1723,11 +1723,16 @@ static void testElementTraits() {
                       1e-12);
         // High-order convention: node cornerCount+q is the midpoint of
         // edges[q] in reference coordinates.
-        for (int q = 0; q + tr.cornerCount < tr.nodeCount; ++q) {
+        for (int q = 0; q < tr.edgeCount && q + tr.cornerCount < tr.nodeCount; ++q) {
             const Vec3 mid = (V(tr.refCoords[tr.edges[q].a]) +
                               V(tr.refCoords[tr.edges[q].b])) * 0.5;
             CHECK((V(tr.refCoords[tr.cornerCount + q]) - mid).norm() <
                   1e-12);
+        }
+        if (tr.type == ElementType::Quad9) {
+            const Vec3 centre = (V(tr.refCoords[0]) + V(tr.refCoords[1]) +
+                                 V(tr.refCoords[2]) + V(tr.refCoords[3])) * 0.25;
+            CHECK((V(tr.refCoords[8]) - centre).norm() < 1e-12);
         }
         if (tr.dimension == 3) {
             CHECK(tr.faceCount > 0);
@@ -1757,7 +1762,18 @@ static void testElementTraits() {
             }
             if (tr.type == ElementType::Tet4 || tr.type == ElementType::Tet10)
                 CHECK(triF == 4 && quadF == 0);
-            if (tr.type == ElementType::Hex8) CHECK(triF == 0 && quadF == 6);
+            if (tr.type == ElementType::Hex8 || tr.type == ElementType::Hex27)
+                CHECK(triF == 0 && quadF == 6);
+            if (tr.type == ElementType::Hex27) {
+                // VTK places the six face centres in axis order, negative
+                // then positive for each axis, before the volume centre.
+                const Vec3 faceCentres[] = {{-1, 0, 0}, {1, 0, 0},
+                                            {0, -1, 0}, {0, 1, 0},
+                                            {0, 0, -1}, {0, 0, 1}};
+                for (std::size_t f = 0; f < std::size(faceCentres); ++f)
+                    CHECK((V(tr.refCoords[20 + f]) - faceCentres[f]).norm() < 1e-12);
+                CHECK((V(tr.refCoords[26]) - cc).norm() < 1e-12);
+            }
             if (tr.type == ElementType::Wedge6) CHECK(triF == 2 && quadF == 3);
             if (tr.type == ElementType::Pyramid5) CHECK(triF == 4 && quadF == 1);
         }
@@ -1781,8 +1797,7 @@ static void testElementTraits() {
         CHECK(topo::elementTypeOf(mesh::CellType::Tet10, e) &&
               e == ElementType::Tet10);
     }
-    // Connectivity validation (std::span, table-driven over ALL TEN
-    // types per the issue's own qualification criteria - review round 3):
+    // Connectivity validation (std::span, table-driven over all types):
     // correct arity accepted; short and long arity, out-of-range nodes,
     // and ANY repeated node (midsides included) rejected.
     {
@@ -1823,6 +1838,7 @@ static void testElementTraits() {
             {ET::Quad4, {9, 3}},     {ET::Tet4, {10, 4}},
             {ET::Tet10, {24, 11}},   {ET::Hex8, {12, 5}},
             {ET::Wedge6, {13, 6}},   {ET::Pyramid5, {14, 7}},
+            {ET::Quad9, {28, 10}},   {ET::Hex27, {29, 12}},
         };
         for (const auto& [et, ids] : ex) {
             CHECK(topo::traits(et).vtkId == ids.first);
@@ -1846,18 +1862,18 @@ static void testElementTraits() {
 // ---------------------------------------------------------------------------
 static void testWriterElementMappings() {
     TEST("io: writers emit traits ids + connectivity for ALL storable types");
-    // Review round 3: the traits TABLE was tested but not what the
-    // writers actually EMIT. Build one mesh containing every legacy-
-    // storable type, write real files, parse them back, and verify the
-    // element type ids and per-element connectivity ordering.
+    // Verify type IDs and per-element ordering in the actual files.
     mesh::Mesh m;
-    std::vector<Index> id;
-    // 12 well-spread nodes cover every element's needs.
-    const Vec3 P[12] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},
-                        {0,0,1},{1,0,1},{1,1,1},{0,1,1},
-                        {2,0,0},{2,1,0},{2,0,1},{0.5,0.5,2}};
-    for (const auto& p : P) id.push_back(m.addNode(p, {3, 1}));
-    struct Want { mesh::CellType t; std::vector<Index> conn; };
+    const auto& hex = topo::traits(topo::ElementType::Hex27);
+    for (int i = 0; i < hex.nodeCount; ++i) {
+        const auto& p = hex.refCoords[i];
+        m.addNode({p.x, p.y, p.z}, {3, 1});
+    }
+    struct Want {
+        mesh::CellType t;
+        std::vector<Index> conn;
+        std::vector<Index> mshConn{};
+    };
     const std::vector<Want> cells = {
         {mesh::CellType::Line2,  {0, 1}},
         {mesh::CellType::Line3,  {0, 2, 1}},
@@ -1865,12 +1881,25 @@ static void testWriterElementMappings() {
         {mesh::CellType::Tri6,   {0, 2, 4, 1, 3, 5}},
         {mesh::CellType::Quad4,  {0, 1, 2, 3}},
         {mesh::CellType::Tet4,   {0, 1, 2, 4}},
-        {mesh::CellType::Tet10,  {0, 1, 2, 4, 3, 5, 6, 7, 8, 9}},
+        // MSH type 11 lists edges 2-3 and 1-3 last, in that order.
+        {mesh::CellType::Tet10,  {0, 1, 2, 4, 3, 5, 6, 7, 8, 9},
+                                {0, 1, 2, 4, 3, 5, 6, 7, 9, 8}},
         {mesh::CellType::Prism6, {0, 1, 2, 4, 5, 6}},
         {mesh::CellType::Hex8,   {0, 1, 2, 3, 4, 5, 6, 7}},
+        {mesh::CellType::Pyramid5, {0, 1, 2, 3, 26}},
+        {mesh::CellType::Quad9,  {0, 1, 2, 3, 8, 9, 10, 11, 24}},
+        // MSH type 12 visits the three edges incident to vertex 0 first,
+        // and lists the lower face centre before the lateral ones.
+        {mesh::CellType::Hex27,  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+                                 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26},
+                                {0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 16, 9, 17, 10,
+                                 18, 19, 12, 15, 13, 14, 24, 22, 20, 21, 23, 25, 26}},
     };
-    for (const auto& w : cells)
-        m.addCell(w.t, w.conn, {3, 1});
+    for (const auto& w : cells) {
+        topo::ElementType et{};
+        CHECK(topo::elementTypeOf(w.t, et));
+        m.addCell(w.t, w.conn, {topo::traits(et).dimension, 1});
+    }
     // ---- VTK ---------------------------------------------------------------
     {
         const auto vtkPath =
@@ -1953,9 +1982,8 @@ static void testWriterElementMappings() {
             const int g = topo::traits(et).mshId;
             CHECK(typeCounts[g] == 1);
             const auto& c = firstConn[g];
-            CHECK(c.size() == w.conn.size());
-            for (std::size_t k = 0; k < c.size(); ++k)
-                CHECK(c[k] == long(w.conn[k]));
+            const auto& expected = w.mshConn.empty() ? w.conn : w.mshConn;
+            CHECK(std::ranges::equal(c, expected));
         }
     }
 }

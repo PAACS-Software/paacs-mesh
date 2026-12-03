@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
+
+- Expose explicit CAD mesh dimension, family, method, order and geometry in
+  the STEP CLI and Python API. Add tagged standalone curves and surfaces.
+- Elevate an audited native Tet4 mesh to certified straight or CAD-curved Tet10.
+- Mesh selected circular STEP walls with Prism6 layers and a conforming Tet4 core.
+- Add user-directed mapped and swept Hex8 and certified Hex27 elevation with
+  tagged Quad9 boundaries, native archive support and exchange format ordering.
+- Recheck saved meshes for conforming local topology and whole-element
+  Jacobians, and verify PAACS VTK and MSH export records against the archive.
 
 ## 1.2.1
 

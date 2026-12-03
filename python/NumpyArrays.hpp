@@ -26,11 +26,11 @@ inline constexpr std::array cellTypes{
     mesh::CellType::Line2, mesh::CellType::Line3, mesh::CellType::Tri3,
     mesh::CellType::Tri6, mesh::CellType::Quad4, mesh::CellType::Tet4,
     mesh::CellType::Tet10, mesh::CellType::Prism6, mesh::CellType::Hex8,
-    mesh::CellType::Pyramid5,
+    mesh::CellType::Pyramid5, mesh::CellType::Quad9, mesh::CellType::Hex27,
 };
 inline constexpr std::array cellNames{
     "line2", "line3", "tri3", "tri6", "quad4", "tet4", "tet10",
-    "prism6", "hex8", "pyramid5",
+    "prism6", "hex8", "pyramid5", "quad9", "hex27",
 };
 
 inline std::size_t blockIndex(mesh::CellType type) {
@@ -45,6 +45,8 @@ inline std::size_t blockIndex(mesh::CellType type) {
         case mesh::CellType::Prism6: return 7;
         case mesh::CellType::Hex8: return 8;
         case mesh::CellType::Pyramid5: return 9;
+        case mesh::CellType::Quad9: return 10;
+        case mesh::CellType::Hex27: return 11;
     }
     throw std::invalid_argument("to_numpy encountered an unsupported native cell type");
 }

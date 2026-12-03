@@ -50,7 +50,8 @@ bool validateFixed(const mesh::Mesh &mesh) noexcept {
     for (Index ci = 0; ci < mesh.cellCount(); ++ci) {
         const auto &c = mesh.cell(ci);
         const int count = mesh::nodesPerCell(c.type);
-        if (count <= 0 || !validClass(c.onEntity))
+        if (count <= 0 || c.type == mesh::CellType::Quad9 ||
+            c.type == mesh::CellType::Hex27 || !validClass(c.onEntity))
             return false;
         const Index *nodes = mesh.cellNodes(ci);
         std::vector<Index> unique;

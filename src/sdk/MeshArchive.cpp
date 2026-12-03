@@ -241,7 +241,7 @@ MeshArchiveOutcome deserializeMeshArchive(std::span<const std::uint8_t> bytes, m
             const Vec3 point{r.f64(), r.f64(), r.f64()};
             (void)local.addNode(point, r.classification());
         }
-        std::array<Index, 10> conn{};
+        std::array<Index, mesh::kMaximumCellNodes> conn{};
         for (std::uint64_t ci = 0; ci < cells; ++ci) {
             const auto type = static_cast<mesh::CellType>(r.u8());
             r.at += 3;

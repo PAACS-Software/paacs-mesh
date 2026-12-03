@@ -25,7 +25,8 @@
 //
 // HIGH-ORDER NODE INTERPRETATION: node cornerCount+q is the midside of
 // edges[q] (MSH/VTK order). Tet10: edges 01,12,20,03,13,23. Tri6/
-// Segment3: edges 01,12,20 / 01.
+// Segment3: edges 01,12,20 / 01. Quad9 adds its face center last.
+// Hex27 uses the VTK order for face centers followed by the volume center.
 //
 // ORIENTATION CONVENTIONS (positive element):
 //   Tet4/Tet10: predicates::orient3d(v0,v1,v2,v3) > 0.
@@ -67,6 +68,8 @@ enum class ElementType : std::uint8_t {
     Hex8,
     Wedge6,
     Pyramid5,
+    Quad9,
+    Hex27,
     Count_
 };
 
@@ -153,6 +156,18 @@ inline constexpr RefCoord kTet10Ref[] = {
 inline constexpr RefCoord kHex8Ref[] = {
     {-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
     {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
+inline constexpr RefCoord kQuad9Ref[] = {
+    {-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0},
+    {0,-1,0},{1,0,0},{0,1,0},{-1,0,0},{0,0,0}};
+inline constexpr RefCoord kHex27Ref[] = {
+    {-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
+    {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1},
+    {0,-1,-1},{1,0,-1},{0,1,-1},{-1,0,-1},
+    {0,-1,1},{1,0,1},{0,1,1},{-1,0,1},
+    {-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0},
+    {-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{0,0,0}};
+// Face slots 20..25 in VTK order as indices into kHexFaces.
+inline constexpr std::array<std::size_t, 6> kHex27CenterFaces{5, 3, 2, 4, 0, 1};
 inline constexpr RefCoord kWedge6Ref[] = {
     {0,0,-1},{1,0,-1},{0,1,-1},{0,0,1},{1,0,1},{0,1,1}};
 inline constexpr RefCoord kPyr5Ref[] = {
@@ -179,6 +194,10 @@ inline constexpr ElementTraits kTraits[] = {
      kWedgeFaces, kWedge6Ref, 13, 6},
     {ElementType::Pyramid5, "Pyramid5", 3, 5, 5, 8, kPyrEdges, 5,
      kPyrFaces, kPyr5Ref, 14, 7},
+    {ElementType::Quad9, "Quad9", 2, 4, 9, 4, kQuadEdges, 0, nullptr,
+     kQuad9Ref, 28, 10},
+    {ElementType::Hex27, "Hex27", 3, 8, 27, 12, kHexEdges, 6, kHexFaces,
+     kHex27Ref, 29, 12},
 };
 } // namespace detail
 
@@ -223,6 +242,8 @@ inline bool elementTypeOf(mesh::CellType c, ElementType& out) {
         case mesh::CellType::Prism6: out = ElementType::Wedge6;   return true;
         case mesh::CellType::Hex8:   out = ElementType::Hex8;     return true;
         case mesh::CellType::Pyramid5: out = ElementType::Pyramid5; return true;
+        case mesh::CellType::Quad9: out = ElementType::Quad9; return true;
+        case mesh::CellType::Hex27: out = ElementType::Hex27; return true;
     }
     return false;
 }

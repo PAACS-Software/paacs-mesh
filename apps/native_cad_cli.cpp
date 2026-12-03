@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "paacs/geometry/OcctMesher.hpp"
+#include "paacs/geometry/CadMeshSelection.hpp"
+#include "paacs/algo/Meshers.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include "NumberArgument.hpp"
 #include <algorithm>
@@ -205,7 +207,15 @@ int runNativeCadCli(int argc,char** argv) {
     using namespace paacs;
     geo::NativeCadImportOptions io;geo::NativeCadImportOutcome cad;
     auto options=geo::normalNativeCadMeshOptions();geo::NativeCadMeshOutcome result;mesh::Mesh mesh;
-    bool report=false,archivePublished=false;double sizeFactor=0,importSeconds=0,growth=1.3;
+    geo::OcctPrismLayerOptions layers;
+    geo::CadMeshSelection selection;
+    geo::CadMeshSelectionReport selectionReport;
+    std::string_view dimension = "volume", family = "auto", method = "auto", mapping = "auto";
+    std::string_view outputFormat = "archive";
+    unsigned order = 1;
+    bool explicitSelection = false, legacyElements = false;
+    unsigned layerSettings = 0;
+    bool report=false,archivePublished=false,outputPublished=false;double sizeFactor=0,importSeconds=0,growth=1.3;
     std::optional<std::uint64_t> requestedWork;
     std::optional<double> requestedChordError,requestedRelativeVolumeError;
     std::optional<unsigned> requestedCurvaturePoints;
@@ -251,8 +261,10 @@ int runNativeCadCli(int argc,char** argv) {
         std::cout<<std::setprecision(17)<<"{\"schema\":\"paacs-native-cad-report-v1\",\"status\":\""<<status
             <<"\",\"reason\":\""<<reason<<"\",\"mesh_published\":"<<(result.published?"true":"false")
             <<",\"archive_published\":"<<(archivePublished?"true":"false")<<",\"solids\":"<<cad.solids
+            <<",\"output_published\":"<<(outputPublished?"true":"false")
+            <<",\"output_format\":\"" << outputFormat << "\""
             <<",\"mesh_scope\":\""<<(options.assemblyPolicy==geo::NativeCadAssemblyPolicy::IndependentParts?"independent_parts":"conforming_domain")<<"\""
-            <<",\"interbody_nonoverlap_certified\":"<<(result.published&&options.assemblyPolicy==geo::NativeCadAssemblyPolicy::ConformingDomain?"true":"false")
+            <<",\"interbody_nonoverlap_certified\":"<<(result.published&&selection.dimension==geo::CadMeshDimension::Volume&&options.assemblyPolicy==geo::NativeCadAssemblyPolicy::ConformingDomain?"true":"false")
             <<",\"validated_parts\":"<<result.validatedParts
             <<",\"construction\":{\"effort\":\""<<(construction.effort==geo::CadConstructionEffort::Legacy?"legacy":
                 construction.effort==geo::CadConstructionEffort::Automatic?"auto":"thorough")
@@ -566,9 +578,98 @@ int runNativeCadCli(int argc,char** argv) {
                 <<",\"quality_after_optimization\":"<<b.optimization.after.minimumQuality;
             std::cout<<'}';
         }
-        std::cout<<"]}\n";
+        std::cout<<']';
+        if (explicitSelection) {
+            std::cout << ",\"mesh_selection\":{\"dimension\":\"" << geo::cadMeshDimensionName(selection.dimension)
+                      << "\",\"family\":\"" << geo::cadMeshFamilyName(selection.family)
+                      << "\",\"method\":\"" << geo::cadMeshMethodName(selection.method)
+                      << "\",\"order\":" << selection.order << ",\"geometry\":\"" << geo::cadMeshGeometryName(selection.geometry)
+                      << "\",\"diagnostic\":\"" << selectionReport.diagnostic
+                      << "\",\"boundary_triangles\":" << selectionReport.boundaryTriangles
+                      << ",\"cad_edge_segments\":" << selectionReport.cadEdgeSegments << "}"
+                      << ",\"cell_counts\":{";
+            std::array<std::uint64_t, 12> counts{};
+            for (Index i = 0; i < mesh.cellCount(); ++i)
+                ++counts[static_cast<std::size_t>(mesh.cell(i).type)];
+            constexpr std::array names{"line2","line3","tri3","tri6","quad4","tet4","tet10",
+                                       "prism6","hex8","pyramid5","quad9","hex27"};
+            bool wrote = false;
+            for (std::size_t i = 0; i < counts.size(); ++i) {
+                if (!counts[i]) continue;
+                if (wrote) std::cout << ',';
+                std::cout << '"' << names[i] << "\":" << counts[i];
+                wrote = true;
+            }
+            std::cout << '}';
+        }
+        if (result.tet10) {
+            const auto& t = *result.tet10;
+            std::cout << ",\"tet10\":{\"geometry\":\""
+                      << (t.geometry == geo::NativeCadTet10Geometry::Curved ? "curved" : "straight")
+                      << "\",\"diagnostic\":\"" << t.diagnostic
+                      << "\",\"certified_cells\":" << t.certifiedCells
+                      << ",\"midside_nodes\":" << t.midsideNodes
+                      << ",\"projected_midside_nodes\":" << t.projectedMidsideNodes
+                      << ",\"maximum_boundary_sample_error\":" << JsonFinite{t.maximumBoundarySampleError}
+                      << ",\"relative_volume_error\":" << JsonFinite{t.relativeVolumeError} << '}';
+        }
+        if (selectionReport.layers) {
+            const auto& layerReport = *selectionReport.layers;
+            std::cout << ",\"wall_layers\":{\"reason\":\"" << geo::occtPrismLayerReasonName(layerReport.reason)
+                      << "\",\"requested_layers\":" << layerReport.requestedLayers
+                      << ",\"layers_reduced\":" << (layerReport.layersReduced ? "true" : "false")
+                      << ",\"interface_triangles\":" << layerReport.interfaceTriangles
+                      << ",\"exterior_embedded\":" << (layerReport.exteriorEmbedded ? "true" : "false")
+                      << ",\"minimum_prism_jacobian_bound\":" << JsonFinite{layerReport.minimumPrismJacobianBound}
+                      << ",\"patches\":[";
+            bool wrote = false;
+            for (const auto& patch : layerReport.patches) {
+                if (wrote) std::cout << ',';
+                wrote = true;
+                std::cout << "{\"face_tag\":" << patch.faceTag << ",\"layers\":" << patch.layers
+                          << ",\"first_height_range\":[" << JsonFinite{patch.minimumFirstLayerThickness} << ','
+                          << JsonFinite{patch.maximumFirstLayerThickness} << "],\"growth_range\":["
+                          << JsonFinite{patch.minimumGrowth} << ',' << JsonFinite{patch.maximumGrowth}
+                          << "],\"total_thickness_range\":[" << JsonFinite{patch.minimumTotalThickness}
+                          << ',' << JsonFinite{patch.maximumTotalThickness} << "]}";
+            }
+            std::cout << "]}";
+        }
+        if (result.hex) {
+            const auto& h = *result.hex;
+            std::cout << ",\"hex\":{\"method\":\"" << (h.method == geo::CadHexMethod::Mapped ? "mapped" : "swept")
+                      << "\",\"source_face\":" << h.sourceFaceTag << ",\"target_face\":" << h.targetFaceTag
+                      << ",\"divisions\":[" << h.actualDivisions[0] << ',' << h.actualDivisions[1] << ','
+                      << h.actualDivisions[2] << "],\"interface_quads\":" << h.interfaceQuads
+                      << ",\"curved\":" << (h.curved ? "true" : "false");
+            if (h.interfaceQuads)
+                std::cout << ",\"interface_face_tags\":[" << h.interfaceFaceTags[0] << ',' << h.interfaceFaceTags[1] << ']';
+            if (h.elevation)
+                std::cout << ",\"quadratic_reason\":\"" << algo::hex27ReasonName(h.elevation->reason)
+                          << "\",\"certified_cells\":" << h.elevation->certifiedCells
+                          << ",\"boundary_quad9\":" << h.elevation->boundaryQuad9
+                          << ",\"certificate_boxes\":" << h.elevation->certificateBoxes;
+            if (h.elevation && h.curved)
+                std::cout << ",\"mesh_volume\":" << JsonFinite{h.elevation->volume}
+                          << ",\"maximum_cad_error_estimate\":" << JsonFinite{h.elevation->maximumCadErrorEstimate}
+                          << ",\"maximum_cad_sample_error\":" << JsonFinite{h.elevation->maximumCadSampleError};
+            std::cout << '}';
+        }
+        std::cout<<"}\n";
     };
     for(int i=1;i<argc;++i)report|=std::string_view(argv[i])=="--report-json"||std::string_view(argv[i])=="--independent-parts";
+    if (argc == 3 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[2]) == "--help")) {
+        std::cout << "Usage: paacs-cad-mesh INPUT SIZE OUTPUT --native-cad [OPTIONS]\n"
+                  << "  --dimension volume|surface|curve\n"
+                  << "  --family auto|tet|hex|mixed|tri|quad|line\n"
+                  << "  --method auto|unstructured|mapped|swept|hex-dominant|wall-layers\n"
+                  << "  --order 1|2 --geometry auto|straight|curved\n"
+                  << "  --source-face TAG --target-face TAG --divisions U V W --grading U V W\n"
+                  << "  --wall-face TAG --first-layer-height H --layer-count N --layer-growth R\n"
+                  << "  --fit-layers-to-gap\n"
+                  << "  --output-format archive|vtk|msh --report-json\n";
+        return 0;
+    }
     try {
         if(argc<4)throw std::invalid_argument("usage: paacs-cad-mesh input.step size output.paacsmesh --native-cad [--face-size tag size] [--native-sizing] [--size-box x0 y0 z0 x1 y1 z1 size] [--min-size h] [--growth g] [--report-json] [--trace-native-stages] [--independent-parts] [--local-partition-recovery] [--adaptive-tet-recovery] [--live-material-recovery] [--curvature-points-per-turn 0..64] [--trimmed-ray-witnesses] [--local-delaunay-refinement] [--advancing-interior-front|--no-advancing-interior-front] [--initial-topology-quality|--no-initial-topology-quality] [--native-source-fallback|--no-native-source-fallback] [--boundary-first|--no-boundary-first] [--improve-tet-quality] [--improve-surface-spacing] [--regular-surface-front] [--no-improve-regular-quality] [--recovery-mode standard|advanced] [--recovery-seed N] [--recovery-retries 0..4] [--recovery-steiner-candidates 0..64] [--resource-policy normal|bounded] [--max-work N] [--max-working-bytes N] [--construction-effort legacy|auto|thorough] [--max-surface-points N] [--max-surface-chord-points N] [--max-interior-candidates N] [--max-interior-sites N]");
         options.geometry.targetSize=number<double>(argv[2]);
@@ -684,9 +785,60 @@ int runNativeCadCli(int argc,char** argv) {
                 for(auto& c:options.faceSizes)c.growth=growth;
                 for(auto& c:options.sizeBoxes)c.growth=growth;
             }
-            else if(a=="--elements"&&i+1<argc) {const std::string_view e(argv[++i]);if(e=="tet4")options.elements=algo::PrimitiveElements::Tet4;
+            else if (a == "--dimension" && i + 1 < argc) { dimension = argv[++i]; explicitSelection = true; }
+            else if (a == "--family" && i + 1 < argc) { family = argv[++i]; explicitSelection = true; }
+            else if (a == "--method" && i + 1 < argc) { method = argv[++i]; explicitSelection = true; }
+            else if (a == "--order" && i + 1 < argc) { order = number<unsigned>(argv[++i]); explicitSelection = true; }
+            else if (a == "--geometry" && i + 1 < argc) { mapping = argv[++i]; explicitSelection = true; }
+            else if (a == "--output-format" && i + 1 < argc) {
+                const std::string_view format = argv[++i];
+                if (format != "archive" && format != "vtk" && format != "msh")
+                    throw std::invalid_argument("output format must be archive, vtk or msh");
+                outputFormat = format;
+            }
+            else if ((a == "--source-face" || a == "--target-face") && i + 1 < argc) {
+                if (!options.hex) options.hex.emplace();
+                const int tag = number<int>(argv[++i]);
+                if (tag <= 0) throw std::invalid_argument("CAD face tags must be positive");
+                (a == "--source-face" ? options.hex->sourceFaceTag : options.hex->targetFaceTag) = tag;
+                explicitSelection = true;
+            }
+            else if (a == "--divisions" && i + 3 < argc) {
+                if (!options.hex) options.hex.emplace();
+                for (auto& count : options.hex->divisions) count = number<std::uint32_t>(argv[++i]);
+                explicitSelection = true;
+            }
+            else if (a == "--grading" && i + 3 < argc) {
+                if (!options.hex) options.hex.emplace();
+                for (auto& ratio : options.hex->endToStartRatios) ratio = number<double>(argv[++i]);
+                explicitSelection = true;
+            }
+            else if (a == "--wall-face" && i + 1 < argc) {
+                layers.wallFaceTags.push_back(number<int>(argv[++i]));
+                explicitSelection = true;
+            }
+            else if (a == "--first-layer-height" && i + 1 < argc) {
+                layers.firstLayerThickness = number<double>(argv[++i]); layerSettings |= 1; explicitSelection = true;
+            }
+            else if (a == "--layer-count" && i + 1 < argc) {
+                layers.layers = number<std::uint32_t>(argv[++i]); layerSettings |= 2; explicitSelection = true;
+            }
+            else if (a == "--layer-growth" && i + 1 < argc) {
+                layers.growthRatio = number<double>(argv[++i]); layerSettings |= 4; explicitSelection = true;
+            }
+            else if (a == "--fit-layers-to-gap") {
+                layers.fitLayersToGap = true; explicitSelection = true;
+            }
+            else if(a=="--elements"&&i+1<argc) {legacyElements=true;const std::string_view e(argv[++i]);if(e=="tet4")options.elements=algo::PrimitiveElements::Tet4;
                 else if(e=="native"||e=="hex")options.elements=algo::PrimitiveElements::HexDominant;else throw std::invalid_argument("native CAD supports tet4 or native linear cells");}
             else throw std::invalid_argument("unknown or incomplete native CAD option");
+        }
+        if (legacyElements && explicitSelection)
+            throw std::invalid_argument("--elements cannot be combined with explicit mesh selection");
+        if (explicitSelection) {
+            selection = geo::parseCadMeshSelection(dimension, family, method, order, mapping);
+            if (selection.method == geo::CadMeshMethod::WallLayers ? layerSettings != 7 : layerSettings != 0)
+                throw std::invalid_argument("wall-layers requires first-layer-height, layer-count and layer-growth together");
         }
         resolveWork();
         if(!std::isfinite(sizeFactor)||sizeFactor<0)throw std::invalid_argument("invalid size factor");
@@ -702,12 +854,27 @@ int runNativeCadCli(int argc,char** argv) {
         if(sizeFactor>0){Vec3 lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300};for(auto s:cad.model->solids()){
             Vec3 a,b;s->bbox(a,b);lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};}
             options.geometry.targetSize=(hi-lo).norm()*sizeFactor;}
-        result=geo::meshNativeCad(*cad.model,options,mesh);
+        result=explicitSelection
+            ? geo::meshCadSelection(*cad.model,options,selection,layers,mesh,selectionReport)
+            : geo::meshNativeCad(*cad.model,options,mesh);
         if(!result.published){receipt("refused",geo::nativeCadMeshReasonName(result.reason));std::cerr<<"Native CAD mesh: "<<geo::nativeCadMeshReasonName(result.reason)<<'\n';return 4;}
-        if(options.stageObserver)options.stageObserver({"archive","",-1,true});
-        const auto saved=sdk::writeMeshArchive(mesh,argv[3]);archivePublished=saved.completed;
-        if(options.stageObserver)options.stageObserver({"archive",saved.completed?"none":"archive_io",-1,false});
-        if(!saved.completed){receipt("failed","archive_io");return 5;}
+        const char* outputStage = outputFormat == "archive" ? "archive" : "exchange_output";
+        if(options.stageObserver)options.stageObserver({outputStage,"",-1,true});
+        if (outputFormat == "archive") {
+            archivePublished = sdk::writeMeshArchive(mesh,argv[3]).completed;
+            outputPublished = archivePublished;
+        } else {
+            try {
+                if (outputFormat == "vtk") paacs::io::writeVtkFile(mesh, argv[3], false);
+                else paacs::io::writeMshFile(mesh, argv[3]);
+                outputPublished = true;
+            } catch (const std::runtime_error& error) {
+                std::cerr << error.what() << '\n';
+            }
+        }
+        const char* outputError = outputFormat == "archive" ? "archive_io" : "exchange_io";
+        if(options.stageObserver)options.stageObserver({outputStage,outputPublished?"none":outputError,-1,false});
+        if(!outputPublished){receipt("failed",outputError);return 5;}
         receipt("succeeded","none");return 0;
     }catch(const std::bad_alloc&){receipt("failed","allocation_failed");return 6;}
      catch(const std::exception& e){receipt("failed","invalid_request");std::cerr<<e.what()<<'\n';return 2;}

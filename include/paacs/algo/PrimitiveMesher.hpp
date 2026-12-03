@@ -4,12 +4,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #pragma once
+#include "paacs/algo/StructuredGrowth.hpp"
 #include "paacs/mesh/LinearVolumeAudit.hpp"
 #include "paacs/sizing/CappedSizeProfile.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 
 namespace paacs::algo {
 enum class PrimitiveKind : std::uint8_t { Cylinder, Cone, Frustum, Tube, Torus, Elbow };
@@ -43,6 +45,10 @@ struct PrimitiveShape {
     double innerRadius = 0;                   // Tube requires >0; Torus/Elbow optionally hollow.
     double majorRadius = 2;                   // Torus/Elbow: strictly larger than radius.
     double sweepAngle = std::numbers::pi / 2; // Elbow only, in (0, 2*pi).
+};
+struct PrimitiveAnnularHexControl {
+    std::uint32_t radialLayers = 0, circumferentialSegments = 0;
+    StructuredAxisGrowth radialGrowth{};
 };
 struct PrimitiveMeshingOptions {
     double targetSize = .2;
@@ -86,6 +92,8 @@ struct PrimitiveMeshingOptions {
     std::uint64_t maximumProfileSectionNodes = 2048, maximumProfileSlabWork = 20'000'000;
     // Disable to compare the bounded slab builder against uncached generation.
     bool reuseProfileSlabs = true;
+    // Exact section divisions and grading for a linear Hex8 tube sweep.
+    std::optional<PrimitiveAnnularHexControl> annularHex;
 };
 enum class PrimitiveReason : std::uint8_t {
     None,
@@ -114,6 +122,7 @@ struct PrimitiveMeshingResult {
     PrimitiveQualityReport quality{};
     std::uint64_t outputBytes = 0, plannedWorkingBytes = 0;
     std::uint32_t segmentsPerQuarter = 0, radialLayers = 0, sweepLayers = 0;
+    std::uint32_t circumferentialSegments = 0;
     double analyticVolume = 0, meshVolume = 0, relativeVolumeError = 0;
     double chordErrorBound = 0, minimumQuality = 0, minimumCellVolume = 0;
     double generationSeconds = 0, validationSeconds = 0, auditSeconds = 0;

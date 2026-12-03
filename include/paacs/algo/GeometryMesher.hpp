@@ -11,6 +11,7 @@
 #include "paacs/mesh/LinearVolumeAudit.hpp"
 #include "paacs/sizing/CappedSizeProfile.hpp"
 #include "paacs/bnd/TetEdgeGeneralCavity.hpp"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -53,6 +54,13 @@ struct GeometryTetRefinement {
     double maximumEdgeToTarget = 1.5, maximumRadiusEdge = 3;
     std::uint64_t maximumInsertions = 64, maximumWork = 500'000;
 };
+struct GeometryMappedControl {
+    // The W axis points from source to target; target -1 allows recognition.
+    int targetFaceTag = -1;
+    // Zero derives a count from the target size.
+    std::array<std::uint32_t, 2> divisions{};
+    std::array<double, 2> endToStartRatios{1.0, 1.0};
+};
 struct GeometryBodyControl {
     int solidTag = -1;
     // Zero inherits the global target size; strategy, when set, overrides
@@ -84,6 +92,8 @@ struct GeometryBodyControl {
     // Optional bounded interior refinement. Protected boundaries cannot move;
     // unresolved boundary refinement returns a diagnostic, not a partial mesh.
     GeometryTetRefinement tetRefinement{};
+    // Available when the body explicitly selects MappedHex8.
+    std::optional<GeometryMappedControl> mapped;
 };
 struct GeometryMeshingOptions {
     double targetSize = 0.25;
@@ -135,6 +145,7 @@ struct GeometryBodyReport {
     Vec3 sweep{};
     double targetSize = 0.0;
     std::uint32_t layers = 0;
+    std::array<std::uint32_t, 3> mappedDivisions{};
     double endToStartLayerWidthRatio = 1.0;
     std::uint64_t geometryHash = 0;
     std::uint64_t estimatedNodes = 0, estimatedCells = 0, estimatedOutputBytes = 0;

@@ -1,7 +1,8 @@
 # Release scope
 
-Version `1.2.1` uses the [publication gates](PYPI_RELEASE.md). Its
-matching GitHub release carries the qualification and publication receipts.
+Version `1.2.2` requires qualification from its own tagged source before PyPI
+publication. The matching GitHub release carries the qualification and
+publication receipts. [Publication gates](PYPI_RELEASE.md)
 Existing release tags and published files remain immutable.
 
 The package uses stable version numbering for its documented interfaces and
@@ -21,9 +22,10 @@ The `PAACS::mesh` target depends on the C++ standard library and platform
 threads. Applications can link it directly. OCCT and the debug UI bridge
 are optional targets.
 
-Use `find_package(PAACSMesh 1.2.1 EXACT CONFIG REQUIRED)` for this package.
-The SDK and CLI report `1.2.1`. Rebuild C++ consumers with the matching
+Use `find_package(PAACSMesh 1.2.2 EXACT CONFIG REQUIRED)` for this package.
+The SDK and CLI report `1.2.2`. Rebuild C++ consumers with the matching
 headers, libraries and toolchain. The mesh archive remains format v1.
+Quad9 and Hex27 archives require a reader that recognizes the new cell types.
 The `paacs_ui_` C bridge keeps ABI version 1. The Python and JSON examples
 cover the routes listed in [UI integration](UI_INTEGRATION.md).
 
@@ -36,14 +38,13 @@ The [native CAD guide](NATIVE_CAD.md) describes recovery options and assembly
 policies. The [historical validation](RELEASE_READINESS.md) records measured
 coverage and open cases.
 
-Straight-sided Tet10, mapped or swept Hex8 and prepared Prism6 layers have
-their own documented scope. Broader curved Tet10, native CAD wall layers and
-Hex27 remain on the [roadmap](ROADMAP.md).
+The [STEP mesh choices](CAD_MESH_SELECTION.md) guide documents the bounds of
+the opt-in Tet10, native wall layer, mapped and swept Hex8, and Hex27 routes.
 
 ## Optional pipeline access
 
-Version 1.2.1 exposes [staged Python access](PIPELINE.md) without changing
-ordinary meshing algorithms or defaults. The initial scope is one imported
+Version 1.2.1 introduced optional [staged Python access](PIPELINE.md). The
+supported scope remains one imported
 original solid, uniform sizing and native conforming Tet4 construction. Local
 face or box sizing, assemblies and unsupported construction controls refuse in
 this staged API; their existing ordinary meshing interfaces retain their scope.
@@ -62,13 +63,14 @@ duplicate or unretained points cannot silently fall back to another cloud.
 Final volume construction keeps native validity gates and explicit resources.
 The engine contains no learned model or training dependency. External studies
 can pin its published wheel and keep learning code in a separate project.
-Published 1.2.0 and earlier tags, wheels and reports remain unchanged.
+The [1.2.1 release notes](https://github.com/PAACS-Software/paacs-mesh/blob/v1.2.1/RELEASE_NOTES.md)
+describe the original pipeline release.
 
 ## Source package
 
 ```sh
 python3 scripts/verify_version.py --final
-python3 scripts/package_source.py --preserve-source-manifest --output out/paacs-mesh-1.2.1.zip
+python3 scripts/package_source.py --preserve-source-manifest --output out/paacs-mesh-1.2.2.zip
 ```
 
 The source package includes build definitions, tests, shareable fixtures and

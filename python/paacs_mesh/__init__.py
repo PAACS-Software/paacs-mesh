@@ -1,4 +1,4 @@
-"""PAACS Mesh: native STEP import, audited Tet4 meshing and tagged export.
+"""PAACS Mesh: native STEP import, audited meshing and tagged export.
 
 STEP coordinates and mesh sizes use millimetres. ``Mesh.report`` contains the
 native audit, quality, timings and assembly interference results. The default
@@ -46,7 +46,7 @@ _configure_bundled_resources()
 
 from ._native import (  # noqa: E402: configure OCCT resources before loading it
     BoxSize, CadImportError, ExportError, FaceSize, Mesh, MeshingError,
-    engine_version as native_version,
+    audit_archive, verify_export, engine_version as native_version,
 )
 from .cad import CadModel, FaceSelection, read_step  # noqa: E402
 from ._cad_common import IntentError, SelectionError  # noqa: E402
@@ -71,6 +71,7 @@ __all__ = [
     "MeshInspection", "InspectionError", "inspect_mesh", "open_mesh",
     "compare_meshes", "visualize_mesh",
     "query_facial_proximity",
+    "audit_archive", "verify_export",
 ]
 
 try:

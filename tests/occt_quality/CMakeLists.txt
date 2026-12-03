@@ -61,7 +61,9 @@ if(WIN32)
 endif()
 
 enable_testing()
-foreach(name IN ITEMS delaunay_cavity delaunay_quality delaunay_recone interior_sites interior_front initial_point_front native_sweep thin_region_ordering tet_candidate_limits experimental_volume boundary_export)
+foreach(name IN ITEMS delaunay_cavity delaunay_quality delaunay_recone interior_sites
+        interior_front initial_point_front native_sweep thin_region_ordering tet_candidate_limits
+        experimental_volume boundary_export tet10 prism_layers hex_choices box_contact)
     if(name STREQUAL "tet_candidate_limits")
         add_executable(${name} "${paacs_source}/tests/${name}.cpp")
     else()
@@ -86,7 +88,16 @@ foreach(name IN ITEMS delaunay_cavity delaunay_quality delaunay_recone interior_
     else()
         target_link_libraries(${name} PRIVATE qualified_occt qualified_mesh Threads::Threads
             TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool TKMesh TKXSBase TKDESTEP)
-        add_test(NAME paacs.occt.${name} COMMAND ${name})
+        set(fixture_args "")
+        if(name STREQUAL "tet10")
+            set(fixture_args "${paacs_source}/tests/fixtures/cad")
+        elseif(name STREQUAL "prism_layers")
+            set(fixture_args "${paacs_source}/tests/fixtures")
+        elseif(name STREQUAL "hex_choices")
+            set(fixture_args "${paacs_source}/tests/fixtures/cad/box.step"
+                "${paacs_source}/tests/fixtures/curved-reference/tube.step")
+        endif()
+        add_test(NAME paacs.occt.${name} COMMAND ${name} ${fixture_args})
         set_tests_properties(paacs.occt.${name} PROPERTIES TIMEOUT 120 LABELS "occt;quality;regression")
         if(name STREQUAL "native_sweep")
             # The owned cap regression writes and reopens STEP. Bind its

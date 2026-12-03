@@ -21,7 +21,6 @@
 #include <numeric>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -1056,23 +1055,21 @@ std::optional<ReloadMesh> reloadHighOrderMsh(const std::string& path) {
             cell.nodes.resize(static_cast<std::size_t>(mesh::nodesPerCell(*type)));
             for(auto& node:cell.nodes){std::uint64_t id=0;
                 if(!(input>>id)||id==0||id>nodeCount)return std::nullopt;
-                node=static_cast<Index>(id-1);}out.cells.push_back(std::move(cell));}}
+                node=static_cast<Index>(id-1);}
+            // MSH type 11 lists edges 23 and 13 in its last two slots.
+            if (*type==mesh::CellType::Tet10) std::swap(cell.nodes[8],cell.nodes[9]);
+            out.cells.push_back(std::move(cell));}}
     if(out.cells.size()!=elementCount||!(input>>token)||token!="$EndElements")
         return std::nullopt;
     return out;
 }
 
-double exportedValue(double value) {
-    std::ostringstream text;text<<value;std::istringstream input(text.str());
-    double result=0.0;input>>result;return result;
-}
 ReloadMesh expectedReload(const mesh::Mesh& source,bool volumeOnly,
-                          bool classes,bool fullPrecision=false) {
+                          bool classes) {
     ReloadMesh out;out.nodes.reserve(static_cast<std::size_t>(source.nodeCount()));
     out.nodeClasses.reserve(static_cast<std::size_t>(source.nodeCount()));
-    for(Index i=0;i<source.nodeCount();++i){const auto p=source.node(i);
-        out.nodes.push_back(fullPrecision?p:Vec3{
-            exportedValue(p.x),exportedValue(p.y),exportedValue(p.z)});
+    for(Index i=0;i<source.nodeCount();++i){
+        out.nodes.push_back(source.node(i));
         out.nodeClasses.push_back(classes?source.nodeClass(i):mesh::Classification{});}
     for(Index i=0;i<source.cellCount();++i){const auto c=source.cell(i);
         if(volumeOnly&&c.type!=mesh::CellType::Tet10)continue;
@@ -1136,7 +1133,7 @@ void auditedHighOrderExport() {
     io::writeVtk(output,vtk,true);io::writeMsh(output,msh);
     const auto vtkRead=reloadHighOrderVtk(vtk),mshRead=reloadHighOrderMsh(msh);
     CHECK(vtkRead.has_value());CHECK(mshRead.has_value());
-    const auto vtkExpected=expectedReload(output,true,false,true);
+    const auto vtkExpected=expectedReload(output,true,false);
     const auto mshExpected=expectedReload(output,false,true);
     if(vtkRead){CHECK(sameReload(*vtkRead,vtkExpected));
         CHECK(tet10Boundary(*vtkRead)==tri6Boundary(mshExpected));

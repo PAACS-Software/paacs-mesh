@@ -266,10 +266,13 @@ bool recognizeSweep(Receipt &r, Work &work) {
         if (e->kind() != geo::CurveKind::Line)
             return false;
     for (std::size_t a = 0; a < r.faces.size(); ++a)
-        for (std::size_t b = r.control.sourceFaceTag < 0 ? a + 1 : 0; b < r.faces.size(); ++b) {
+        for (std::size_t b = r.control.sourceFaceTag < 0 && !r.control.mapped ? a + 1 : 0;
+             b < r.faces.size(); ++b) {
             work.tick();
             if (a == b ||
-                (r.control.sourceFaceTag >= 0 && r.faces[a].face->tag() != r.control.sourceFaceTag))
+                (r.control.sourceFaceTag >= 0 && r.faces[a].face->tag() != r.control.sourceFaceTag) ||
+                (r.control.mapped && r.control.mapped->targetFaceTag >= 0 &&
+                 r.faces[b].face->tag() != r.control.mapped->targetFaceTag))
                 continue;
             const auto &source = r.faces[a];
             const auto &target = r.faces[b];
@@ -404,9 +407,17 @@ bool recognizeBlock(Receipt &r, const GeometryMeshingOptions &o) {
     g.axisU = u;
     g.axisV = v;
     g.axisW = w;
-    g.cellsU = steps(length(u), r.report.targetSize);
-    g.cellsV = steps(length(v), r.report.targetSize);
+    const auto axes = r.control.mapped.value_or(GeometryMappedControl{});
+    g.cellsU = axes.divisions[0] ? axes.divisions[0] : steps(length(u), r.report.targetSize);
+    g.cellsV = axes.divisions[1] ? axes.divisions[1] : steps(length(v), r.report.targetSize);
     g.cellsW = r.report.layers;
+    r.report.mappedDivisions = {g.cellsU, g.cellsV, g.cellsW};
+    if (r.control.mapped) {
+        r.mapped.growth.u = {StructuredAxisGrowthMode::EndToStartCellWidthRatio,
+                             axes.endToStartRatios[0], r.control.maximumAdjacentLayerRatio};
+        r.mapped.growth.v = {StructuredAxisGrowthMode::EndToStartCellWidthRatio,
+                             axes.endToStartRatios[1], r.control.maximumAdjacentLayerRatio};
+    }
     r.mapped.growth.w = {StructuredAxisGrowthMode::EndToStartCellWidthRatio,
                          r.control.endToStartLayerWidthRatio, r.control.maximumAdjacentLayerRatio};
     r.mapped.growth.w.boundaryFractions = r.profileFractions;
@@ -505,6 +516,11 @@ std::vector<Receipt> analyze(const geo::Model &model, const GeometryMeshingOptio
                 !std::isfinite(c.endToStartLayerWidthRatio) ||
                 !(c.maximumAdjacentLayerRatio >= 1) ||
                 !std::isfinite(c.maximumAdjacentLayerRatio) ||
+                (c.mapped &&
+                 (c.strategy != GeometryStrategy::MappedHex8 || c.mapped->targetFaceTag < -1 ||
+                  c.spatialField || o.spatialField ||
+                  std::any_of(c.mapped->endToStartRatios.begin(), c.mapped->endToStartRatios.end(),
+                              [](double ratio) { return !(ratio > 0) || !std::isfinite(ratio); }))) ||
                 static_cast<unsigned>(c.elements) > static_cast<unsigned>(GeometryElements::Tet4) ||
                 (c.spatialField && !c.spatialField->valid()) ||
                 (c.tetRefinement.enabled &&

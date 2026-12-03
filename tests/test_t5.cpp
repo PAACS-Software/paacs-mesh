@@ -4359,8 +4359,13 @@ void exportBindingRoundTrip() {
     {
         std::fstream corrupt(vtkBinding,
             std::ios::binary|std::ios::in|std::ios::out);
-        corrupt.seekp(-1,std::ios::end);char value=0;
-        corrupt.write(&value,1);
+        corrupt.seekg(-1,std::ios::end);
+        char lastByte=0;
+        CHECK(static_cast<bool>(corrupt.get(lastByte)));
+        corrupt.seekp(-1,std::ios::end);
+        CHECK(static_cast<bool>(corrupt.put(static_cast<char>(lastByte ^ 1))));
+        corrupt.close();
+        CHECK(static_cast<bool>(corrupt));
     }
     const auto corrupted=algo::reloadT5ExportBinding(
         vtk,vtkCore,vtkBinding);

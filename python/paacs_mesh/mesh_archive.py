@@ -22,8 +22,11 @@ from contextlib import contextmanager
 from ._cad_common import MAX_JSON_BYTES, integer, json_copy, json_text, number
 
 
-CELL_NAMES = ("line2", "line3", "tri3", "tri6", "quad4", "tet4", "tet10", "prism6", "hex8", "pyramid5")
-CELL_WIDTHS = (2, 3, 3, 6, 4, 4, 10, 6, 8, 5)
+CELL_NAMES = (
+    "line2", "line3", "tri3", "tri6", "quad4", "tet4", "tet10", "prism6",
+    "hex8", "pyramid5", "quad9", "hex27",
+)
+CELL_WIDTHS = (2, 3, 3, 6, 4, 4, 10, 6, 8, 5, 9, 27)
 HEADER = struct.Struct("<8sIIQQQ")
 NODE = struct.Struct("<3dii")
 CELL = struct.Struct("<B3sii")
@@ -274,7 +277,7 @@ class ArchiveView:
         if self.node_count + self.cell_count + connectivity > self.max_work:
             raise InspectionError("work_budget", "Archive validation exceeds max_work")
         self.offsets = array("Q", [0]) * self.cell_count
-        self.type_counts = [0] * 10
+        self.type_counts = [0] * len(CELL_WIDTHS)
         for node in range(self.node_count):
             if node % 256 == 0:
                 self._deadline()
@@ -288,7 +291,7 @@ class ArchiveView:
             if offset + 12 > size:
                 raise InspectionError("archive_cell", "Truncated cell record")
             kind, reserved, dim, tag = CELL.unpack_from(self._mapped, offset)
-            if kind >= 10 or reserved != b"\0\0\0" or not 0 <= dim <= 3 or tag < 0:
+            if kind >= len(CELL_WIDTHS) or reserved != b"\0\0\0" or not 0 <= dim <= 3 or tag < 0:
                 raise InspectionError("archive_cell", f"Invalid cell header at {cell_id}")
             width = CELL_WIDTHS[kind]
             if offset + 12 + width * 8 > size:

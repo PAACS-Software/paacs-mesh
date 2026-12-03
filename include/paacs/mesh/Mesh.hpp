@@ -33,8 +33,11 @@ class ReusableCertifiedMeshStorage;
 }
 
 enum class CellType : std::uint8_t {
-    Line2 = 0, Line3, Tri3, Tri6, Quad4, Tet4, Tet10, Prism6, Hex8, Pyramid5
+    Line2 = 0, Line3, Tri3, Tri6, Quad4, Tet4, Tet10, Prism6, Hex8, Pyramid5,
+    Quad9, Hex27
 };
+
+inline constexpr int kMaximumCellNodes = 27;
 
 inline int nodesPerCell(CellType t) {
     switch (t) {
@@ -43,6 +46,7 @@ inline int nodesPerCell(CellType t) {
         case CellType::Quad4:  return 4;  case CellType::Tet4:  return 4;
         case CellType::Tet10:  return 10; case CellType::Prism6: return 6;
         case CellType::Hex8:   return 8; case CellType::Pyramid5: return 5;
+        case CellType::Quad9:  return 9; case CellType::Hex27: return 27;
     }
     return 0;
 }
@@ -207,7 +211,7 @@ public:
         Cell cell{t, static_cast<Index>(oldSize), c};
         // A span may refer to this mesh's own connectivity. Copy the bounded
         // input before vector growth can invalidate it.
-        std::array<Index, 10> stable{};
+        std::array<Index, kMaximumCellNodes> stable{};
         std::copy(conn.begin(), conn.end(), stable.begin());
         connectivity_.insert(connectivity_.end(), stable.begin(), stable.begin() + expected);
         try {

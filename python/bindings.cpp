@@ -10,12 +10,15 @@
 #include "NumpyArrays.hpp"
 
 #include "paacs/algo/Meshers.hpp"
+#include "paacs/geometry/CadMeshSelection.hpp"
 #include "paacs/geometry/OcctBoundary.hpp"
 #include "paacs/geometry/OcctBodyRelations.hpp"
 #include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/geometry/ExperimentalCadVolume.hpp"
 #include "paacs/geometry/CadBoundaryExport.hpp"
 #include "paacs/geometry/OcctPreview.hpp"
+#include "paacs/io/ExchangeVerification.hpp"
+#include "paacs/mesh/VolumeMeshQualification.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
 #include "paacs/sdk/Version.hpp"
 #include "paacs/sizing/RegionSizeField.hpp"
@@ -502,9 +505,119 @@ py::dict planarReport(const geo::NativeCadBodyMeshReport& body) {
 
 py::dict experimentalVolumeReport(const geo::ExperimentalCadVolumeReport&);
 
+py::dict volumeAuditReport(const mesh::Mesh& value, const mesh::VolumeQualificationLimits& limits) {
+    mesh::VolumeQualification audit;
+    {
+        py::gil_scoped_release release;
+        audit = mesh::qualifyVolumeMesh(value, limits);
+    }
+    py::dict result;
+    result["valid"] = audit.valid;
+    result["complete"] = audit.complete;
+    result["reason"] = mesh::volumeQualificationReasonName(audit.reason);
+    result["nodes"] = value.nodeCount();
+    result["cells"] = value.cellCount();
+    py::dict families;
+    families["tet4"] = audit.tet4;
+    families["tet10"] = audit.tet10;
+    families["prism6"] = audit.prism6;
+    families["pyramid5"] = audit.pyramid5;
+    families["hex8"] = audit.hex8;
+    families["hex27"] = audit.hex27;
+    result["volume_cell_counts"] = std::move(families);
+    result["topology_valid"] = audit.topologyValid;
+    result["boundary_compared"] = audit.boundaryCompared;
+    result["boundary_cells"] = audit.boundaryCells;
+    result["interior_faces"] = audit.interiorFaces;
+    result["exterior_faces"] = audit.exteriorFaces;
+    result["missing_boundary"] = audit.missingBoundary;
+    result["unexpected_boundary"] = audit.unexpectedBoundary;
+    result["duplicate_boundary"] = audit.duplicateBoundary;
+    result["nonmanifold_faces"] = audit.nonmanifoldFaces;
+    result["inconsistent_orientation"] = audit.inconsistentOrientation;
+    result["nonconforming_edges"] = audit.nonconformingEdges;
+    result["nonconforming_faces"] = audit.nonconformingFaces;
+    result["nonconforming_nodes"] = audit.nonconformingNodes;
+    result["invalid_connectivity"] = audit.invalidConnectivity;
+    result["invalid_classification"] = audit.invalidClassification;
+    result["nonfinite_nodes"] = audit.nonfiniteNodes;
+    result["unused_nodes"] = audit.unusedNodes;
+    result["unsupported_cells"] = audit.unsupportedCells;
+    result["certified_cells"] = audit.certifiedCells;
+    result["uncertified_cells"] = audit.uncertifiedCells;
+    result["first_failing_cell"] = audit.firstFailingCell == kInvalidIndex
+        ? py::none() : py::cast(audit.firstFailingCell);
+    result["minimum_quality"] = audit.shapeQualityAvailable
+        ? py::cast(audit.minimumShapeQuality) : py::none();
+    return result;
+}
+
+py::dict exchangeReport(const mesh::Mesh& value, const fs::path& path,
+                        const io::ExchangeVerificationLimits& limits) {
+    io::ExchangeVerificationOutcome verification;
+    {
+        py::gil_scoped_release release;
+        verification = io::verifyMeshExchange(value, path, limits);
+    }
+    py::dict result;
+    result["verified"] = verification.completed;
+    result["reason"] = io::exchangeVerificationReasonName(verification.reason);
+    result["bytes"] = verification.bytes;
+    result["nodes_checked"] = verification.nodesChecked;
+    result["cells_checked"] = verification.cellsChecked;
+    result["node_classifications_checked"] = verification.nodeClassificationsChecked;
+    result["cell_classifications_checked"] = verification.cellClassificationsChecked;
+    result["defaulted_node_classifications"] = verification.defaultedNodeClassifications;
+    result["defaulted_cell_classifications"] = verification.defaultedCellClassifications;
+    result["issue_field"] = verification.issueField;
+    result["issue_record"] = verification.issueRecord == kInvalidIndex
+        ? py::none() : py::cast(verification.issueRecord);
+    return result;
+}
+
+mesh::Mesh loadReferenceArchive(const fs::path& path, const sdk::MeshArchiveLimits& limits) {
+    mesh::Mesh value;
+    sdk::MeshArchiveOutcome outcome;
+    {
+        py::gil_scoped_release release;
+        outcome = sdk::readMeshArchiveFile(path, value, limits);
+    }
+    if (!outcome.completed) {
+        py::dict details;
+        details["path"] = utf8(path);
+        details["archive_reason"] = static_cast<unsigned>(outcome.reason);
+        fail(exportError, "archive", "archive_read_failed", std::move(details));
+    }
+    return value;
+}
+
+py::dict auditArchive(const fs::path& path, bool requireBoundary, const py::object& maximumBytes,
+                      const py::object& maximumTemporaryBytes) {
+    sdk::MeshArchiveLimits input;
+    input.maxBytes = positiveInteger(maximumBytes, "max_bytes");
+    mesh::VolumeQualificationLimits limits;
+    limits.requireBoundary = requireBoundary;
+    limits.maximumTemporaryBytes = positiveInteger(maximumTemporaryBytes, "max_temporary_bytes");
+    return volumeAuditReport(loadReferenceArchive(path, input), limits);
+}
+
+py::dict verifyExport(const fs::path& archive, const fs::path& exchange, bool volumeOnly,
+                      const py::object& maximumBytes) {
+    io::ExchangeVerificationLimits limits;
+    limits.volumeOnly = volumeOnly;
+    limits.maximumBytes = positiveInteger(maximumBytes, "max_bytes");
+    sdk::MeshArchiveLimits input;
+    input.maxBytes = limits.maximumBytes;
+    input.maxNodes = limits.maximumNodes;
+    input.maxCells = limits.maximumCells;
+    return exchangeReport(loadReferenceArchive(archive, input), exchange, limits);
+}
+
 struct MeshResult {
     mesh::Mesh value;
     geo::NativeCadMeshOutcome outcome;
+    std::optional<geo::CadMeshSelection> selection;
+    geo::CadMeshSelectionReport selectionReport;
     std::optional<geo::ExperimentalCadVolumeReport> experimentalVolume;
     std::string experimentalBoundarySha256, experimentalPointsSha256;
     std::optional<std::string> experimentalSuppliedInputSha256;
@@ -621,6 +734,98 @@ struct MeshResult {
         r["nodes"] = value.nodeCount();
         r["cells"] = value.cellCount();
         r["tetrahedra"] = q.tet4;
+        if (selection) {
+            py::dict request;
+            request["dimension"] = geo::cadMeshDimensionName(selection->dimension);
+            request["family"] = geo::cadMeshFamilyName(selection->family);
+            request["method"] = geo::cadMeshMethodName(selection->method);
+            request["order"] = selection->order;
+            request["geometry"] = geo::cadMeshGeometryName(selection->geometry);
+            request["diagnostic"] = selectionReport.diagnostic;
+            request["boundary_triangles"] = selectionReport.boundaryTriangles;
+            request["cad_edge_segments"] = selectionReport.cadEdgeSegments;
+            r["mesh_selection"] = std::move(request);
+
+            using namespace paacs::python::numpy_detail;
+            std::array<std::uint64_t, cellTypes.size()> counts{};
+            for (Index i = 0; i < value.cellCount(); ++i) ++counts[blockIndex(value.cell(i).type)];
+            py::dict types;
+            for (std::size_t i = 0; i < counts.size(); ++i)
+                if (counts[i]) types[cellNames[i]] = counts[i];
+            r["cell_counts"] = std::move(types);
+            if (selection->dimension != geo::CadMeshDimension::Volume) {
+                r["interbody_nonoverlap_certified"] = false;
+                r["mesh_scope"] = geo::cadMeshDimensionName(selection->dimension);
+            }
+        }
+        if (outcome.tet10) {
+            const auto& certificate = *outcome.tet10;
+            py::dict t;
+            t["geometry"] = certificate.geometry == geo::NativeCadTet10Geometry::Curved ? "curved" : "straight";
+            t["diagnostic"] = certificate.diagnostic;
+            t["certified_cells"] = certificate.certifiedCells;
+            t["boundary_triangles"] = certificate.boundaryTriangles;
+            t["midside_nodes"] = certificate.midsideNodes;
+            t["projected_midside_nodes"] = certificate.projectedMidsideNodes;
+            t["maximum_midside_displacement"] = finiteValue(certificate.maximumMidsideDisplacement);
+            t["maximum_boundary_sample_error"] = finiteValue(certificate.maximumBoundarySampleError);
+            t["mesh_volume"] = finiteValue(certificate.meshVolume);
+            t["relative_volume_error"] = finiteValue(certificate.relativeVolumeError);
+            t["failed_cell"] = certificate.failedCell == kInvalidIndex ? py::none() : py::cast(certificate.failedCell);
+            t["work"] = certificate.work;
+            t["seconds"] = finiteValue(certificate.seconds);
+            r["tet10"] = std::move(t);
+            quality["scope"] = "validated Tet4 corners; see tet10 for the quadratic Jacobian certificate";
+        }
+        if (selectionReport.layers) {
+            const auto& layers = *selectionReport.layers;
+            py::dict layerReport;
+            layerReport["reason"] = geo::occtPrismLayerReasonName(layers.reason);
+            layerReport["requested_layers"] = layers.requestedLayers;
+            layerReport["layers_reduced"] = layers.layersReduced;
+            layerReport["interface_triangles"] = layers.interfaceTriangles;
+            layerReport["exterior_embedded"] = layers.exteriorEmbedded;
+            layerReport["minimum_prism_jacobian_bound"] = finiteValue(layers.minimumPrismJacobianBound);
+            layerReport["chord_error_bound"] = finiteValue(layers.chordErrorBound);
+            layerReport["relative_volume_error"] = finiteValue(layers.relativeVolumeError);
+            py::list patches;
+            for (const auto& patch : layers.patches) {
+                py::dict p;
+                p["face_tag"] = patch.faceTag;
+                p["layers"] = patch.layers;
+                p["first_height_range"] = py::make_tuple(patch.minimumFirstLayerThickness, patch.maximumFirstLayerThickness);
+                p["growth_range"] = py::make_tuple(patch.minimumGrowth, patch.maximumGrowth);
+                p["total_thickness_range"] = py::make_tuple(patch.minimumTotalThickness, patch.maximumTotalThickness);
+                patches.append(std::move(p));
+            }
+            layerReport["patches"] = std::move(patches);
+            r["wall_layers"] = std::move(layerReport);
+        }
+        if (outcome.hex) {
+            const auto& h = *outcome.hex;
+            py::dict hex;
+            hex["method"] = h.method == geo::CadHexMethod::Mapped ? "mapped" : "swept";
+            hex["source_face"] = h.sourceFaceTag;
+            hex["target_face"] = h.targetFaceTag;
+            hex["divisions"] = py::cast(h.actualDivisions);
+            hex["interface_quads"] = h.interfaceQuads;
+            if (h.interfaceQuads) hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+            hex["curved"] = h.curved;
+            if (h.elevation) {
+                const auto& elevation = *h.elevation;
+                hex["quadratic_reason"] = algo::hex27ReasonName(elevation.reason);
+                hex["certified_cells"] = elevation.certifiedCells;
+                hex["boundary_quad9"] = elevation.boundaryQuad9;
+                hex["certificate_boxes"] = elevation.certificateBoxes;
+                if (h.curved) {
+                    hex["mesh_volume"] = finiteValue(elevation.volume);
+                    hex["maximum_cad_error_estimate"] = finiteValue(elevation.maximumCadErrorEstimate);
+                    hex["maximum_cad_sample_error"] = finiteValue(elevation.maximumCadSampleError);
+                }
+                quality["scope"] = "validated Hex8 source; see hex for the quadratic Jacobian certificate";
+            }
+            r["hex"] = std::move(hex);
+        }
         r["body_tags"] = tags(3);
         r["face_tags"] = tags(2);
         r["audit_valid"] = a.valid;
@@ -956,13 +1161,28 @@ struct MeshResult {
         }
     }
 
+    void writeMsh(const fs::path& path) const {
+        const auto destination = outputPath(path);
+        std::string message;
+        { py::gil_scoped_release release;
+          try { io::writeMshFile(value, destination); }
+          catch (const std::bad_alloc&) { throw; }
+          catch (const std::exception& error) { message = error.what(); }
+        }
+        if (!message.empty()) {
+            py::dict r; r["path"] = utf8(destination); r["detail"] = message;
+            fail(exportError, "export", "io_error", std::move(r));
+        }
+    }
+
     void write(const fs::path& path) const {
         auto suffix = utf8(path.extension());
         std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (suffix == ".vtk") writeVtk(path, false);
         else if (suffix == ".paacsmesh") writeArchive(path);
-        else throw py::value_error("output extension must be .vtk or .paacsmesh");
+        else if (suffix == ".msh") writeMsh(path);
+        else throw py::value_error("output extension must be .vtk, .msh or .paacsmesh");
     }
 };
 
@@ -1002,11 +1222,61 @@ struct CadModel {
         const py::object& maxChordError, const py::object& maxRelativeVolumeError,
         const py::object& curvaturePointsPerTurn, const py::object& initialTopologyQuality,
         const py::object& nativeSourceFallback, const py::object& boundaryFirst,
-        const py::object& trimmedRayWitnesses, const py::object& thinRegionOrdering) {
+        const py::object& trimmedRayWitnesses, const py::object& thinRegionOrdering,
+        const std::string& dimension, const std::string& family, const std::string& method,
+        unsigned order, const std::string& mapping, const py::object& sourceFace,
+        const py::object& targetFace, const py::object& divisions, const py::object& grading,
+        const py::tuple& wallFaces, const py::object& firstLayerHeight,
+        const py::object& layerCount, const py::object& layerGrowth, bool fitLayersToGap) {
         if(resourcePolicy!="normal"&&resourcePolicy!="bounded")
             throw py::value_error("resource_policy must be 'normal' or 'bounded'");
         auto options=resourcePolicy=="normal"?geo::normalNativeCadMeshOptions():geo::NativeCadMeshOptions{};
         options.geometry.targetSize = positiveNumber(size, "size");
+        const auto selection = geo::parseCadMeshSelection(dimension, family, method, order, mapping);
+        const auto faceTag = [](const py::object& value) {
+            if (value.is_none()) return -1;
+            const auto tag = positiveInteger(value, "CAD face tag");
+            if (tag > static_cast<unsigned>((std::numeric_limits<int>::max)()))
+                throw py::value_error("CAD face tag is outside its supported range");
+            return static_cast<int>(tag);
+        };
+        if (!sourceFace.is_none() || !targetFace.is_none() || !divisions.is_none() || !grading.is_none()) {
+            auto& hex = options.hex.emplace();
+            hex.sourceFaceTag = faceTag(sourceFace);
+            hex.targetFaceTag = faceTag(targetFace);
+            if (!divisions.is_none()) {
+                const auto items = divisions.cast<py::sequence>();
+                if (items.size() != 3) throw py::value_error("divisions requires three axis counts");
+                for (std::size_t i = 0; i < 3; ++i) {
+                    const auto count = positiveInteger(items[i], "axis division count");
+                    if (count > (std::numeric_limits<std::uint32_t>::max)())
+                        throw py::value_error("axis division count is too large");
+                    hex.divisions[i] = static_cast<std::uint32_t>(count);
+                }
+            }
+            if (!grading.is_none()) {
+                const auto items = grading.cast<py::sequence>();
+                if (items.size() != 3) throw py::value_error("grading requires three end-to-start ratios");
+                for (std::size_t i = 0; i < 3; ++i)
+                    hex.endToStartRatios[i] = positiveNumber(items[i], "axis grading ratio");
+            }
+        }
+        geo::OcctPrismLayerOptions layers;
+        layers.fitLayersToGap = fitLayersToGap;
+        if (wallFaces.size() > 10'000) throw py::value_error("too many CAD wall faces");
+        for (auto tag : wallFaces) {
+            if (tag.is_none()) throw py::value_error("wall faces require positive CAD tags");
+            layers.wallFaceTags.push_back(faceTag(py::reinterpret_borrow<py::object>(tag)));
+        }
+        if (!firstLayerHeight.is_none())
+            layers.firstLayerThickness = positiveNumber(firstLayerHeight, "first_layer_height");
+        if (!layerGrowth.is_none()) layers.growthRatio = growthNumber(layerGrowth, "layer_growth");
+        if (!layerCount.is_none()) {
+            const auto count = positiveInteger(layerCount, "layer_count");
+            if (count > (std::numeric_limits<std::uint32_t>::max)())
+                throw py::value_error("layer_count is too large");
+            layers.layers = static_cast<std::uint32_t>(count);
+        }
         if(!py::isinstance<py::bool_>(nativeSourceFallback))
             throw py::type_error("native_source_fallback must be bool");
         options.allowNativeSourceFallback=nativeSourceFallback.cast<bool>();
@@ -1130,6 +1400,8 @@ struct CadModel {
                 throw py::value_error("max_seconds exceeds the native clock range");
         }
         auto result = std::make_unique<MeshResult>();
+        if (!selection.isDefault() || options.hex || !layers.wallFaceTags.empty() || layers.fitLayersToGap)
+            result->selection = selection;
         result->source = source;
         result->sourceSha256 = sourceSha256;
         result->importSeconds = importSeconds;
@@ -1162,7 +1434,11 @@ struct CadModel {
           std::lock_guard lock(nativeOperationMutex);
           Deadline deadline(seconds);
           if (seconds) options.geometry.cancellation = &deadline.cancelled;
-          result->outcome = geo::meshNativeCad(*imported.model, options, result->value);
+          if (result->selection)
+              result->outcome = geo::meshCadSelection(*imported.model, options, selection,
+                  layers, result->value, result->selectionReport);
+          else
+              result->outcome = geo::meshNativeCad(*imported.model, options, result->value);
         }
         const auto& outcome = result->outcome;
         if (!outcome.published) {
@@ -1181,8 +1457,9 @@ struct CadModel {
                                  "with assembly='conforming' and a single solid.";
             fail(meshingError, "mesh", geo::nativeCadMeshReasonName(outcome.reason), std::move(report));
         }
-        if (outcome.reason != geo::NativeCadMeshReason::None || !outcome.audit.complete ||
-            !outcome.audit.valid || !outcome.quality.complete || !outcome.quality.valid)
+        if (outcome.reason != geo::NativeCadMeshReason::None ||
+            (selection.dimension == geo::CadMeshDimension::Volume &&
+             (!outcome.audit.complete || !outcome.audit.valid || !outcome.quality.complete || !outcome.quality.valid)))
             fail(meshingError, "mesh", "publication_checks_failed", result->report());
         return result;
     }
@@ -1368,7 +1645,7 @@ py::dict faceDistances(const CadModel& holder, const py::object& pointValues,
 } // namespace
 
 PYBIND11_MODULE(_native, m) {
-    m.doc() = "Owned Python interface to the native PAACS STEP/Tet4 engine.";
+    m.doc() = "Owned Python interface to native PAACS meshing and mesh verification.";
     m.attr("engine_version") = paacs::sdk::kApiVersion;
 #if defined(PAACS_PYTHON_SOURCE_REVISION)
     m.attr("source_revision") = PAACS_PYTHON_SOURCE_REVISION;
@@ -1386,6 +1663,13 @@ PYBIND11_MODULE(_native, m) {
     m.add_object("CadImportError", py::reinterpret_steal<py::object>(importError));
     m.add_object("MeshingError", py::reinterpret_steal<py::object>(meshingError));
     m.add_object("ExportError", py::reinterpret_steal<py::object>(exportError));
+    m.def("audit_archive", &auditArchive, py::arg("path"), py::kw_only(),
+          py::arg("require_boundary") = false, py::arg("max_bytes") = 1ULL << 30,
+          py::arg("max_temporary_bytes") = 512ULL << 20,
+          "Requalify a saved volume mesh from its coordinates and connectivity.");
+    m.def("verify_export", &verifyExport, py::arg("archive"), py::arg("exchange"), py::kw_only(),
+          py::arg("volume_only") = false, py::arg("max_bytes") = 1ULL << 30,
+          "Compare a PAACS VTK or MSH file to its native mesh archive.");
     py::class_<FaceSize>(m, "FaceSize", "Read-only CAD face sizing control, in millimetres.")
         .def(py::init(&faceSize), py::arg("tag"), py::arg("size"), py::kw_only(),
              py::arg("growth") = py::none())
@@ -1435,6 +1719,21 @@ PYBIND11_MODULE(_native, m) {
             "Copy owned, initially read-only NumPy arrays; max_bytes bounds their numerical payload.")
         .def("write", &MeshResult::write, py::arg("path"))
         .def("write_vtk", &MeshResult::writeVtk, py::arg("path"), py::kw_only(), py::arg("volume_only") = false)
+        .def("write_msh", &MeshResult::writeMsh, py::arg("path"))
+        .def("audit", [](const MeshResult& mesh, bool requireBoundary, const py::object& maximumTemporaryBytes) {
+            mesh::VolumeQualificationLimits limits;
+            limits.requireBoundary = requireBoundary;
+            limits.maximumTemporaryBytes = positiveInteger(maximumTemporaryBytes, "max_temporary_bytes");
+            return volumeAuditReport(mesh.value, limits);
+        }, py::kw_only(), py::arg("require_boundary") = false, py::arg("max_temporary_bytes") = 512ULL << 20)
+        .def("verify_export", [](const MeshResult& mesh, const fs::path& path, bool volumeOnly,
+                                const py::object& maximumBytes) {
+            io::ExchangeVerificationLimits limits;
+            limits.volumeOnly = volumeOnly;
+            limits.maximumBytes = positiveInteger(maximumBytes, "max_bytes");
+            return exchangeReport(mesh.value, path, limits);
+        }, py::arg("path"), py::kw_only(), py::arg("volume_only") = false,
+           py::arg("max_bytes") = 1ULL << 30)
         .def("write_archive", &MeshResult::writeArchive, py::arg("path"));
     py::class_<CadModel>(m, "CadModel")
         .def_property_readonly("info", [](const CadModel& model) {
@@ -1498,7 +1797,14 @@ PYBIND11_MODULE(_native, m) {
              py::arg("curvature_points_per_turn") = py::none(), py::arg("initial_topology_quality") = py::none(),
              py::arg("native_source_fallback") = py::bool_(false), py::arg("boundary_first") = py::bool_(false),
              py::arg("trimmed_ray_witnesses") = py::bool_(false),
-             py::arg("thin_region_ordering") = py::bool_(false));
+             py::arg("thin_region_ordering") = py::bool_(false),
+             py::arg("dimension") = "volume", py::arg("family") = "auto",
+             py::arg("method") = "auto", py::arg("order") = 1, py::arg("geometry") = "auto",
+             py::arg("source_face") = py::none(), py::arg("target_face") = py::none(),
+             py::arg("divisions") = py::none(), py::arg("grading") = py::none(),
+             py::arg("wall_faces") = py::tuple(), py::arg("first_layer_height") = py::none(),
+             py::arg("layer_count") = py::none(), py::arg("layer_growth") = py::none(),
+             py::arg("fit_layers_to_gap") = false);
     m.def("read_step", &readStep, py::arg("path"), py::kw_only(), py::arg("max_file_bytes") = py::none(), py::arg("names") = true, py::arg("retain_source") = false);
     bindExperimentalBoundary(m);
 }

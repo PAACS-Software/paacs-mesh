@@ -48,7 +48,11 @@ class ApiUsabilityTests(unittest.TestCase):
             resource_policy=cad._DEFAULT_RESOURCE_POLICY,
             max_chord_error=None, max_relative_volume_error=None, curvature_points_per_turn=None,
             initial_topology_quality=None, native_source_fallback=False, boundary_first=False,
-            trimmed_ray_witnesses=False, thin_region_ordering=False)
+            trimmed_ray_witnesses=False, thin_region_ordering=False,
+            dimension="volume", family="auto", method="auto", order=1,
+            geometry="auto", source_face=None, target_face=None,
+            divisions=None, grading=None, wall_faces=None, first_layer_height=None,
+            layer_count=None, layer_growth=None, fit_layers_to_gap=False)
         self.assertEqual(set(signature.parameters), {"self", "size", *expected})
         for name, default in expected.items():
             self.assertEqual(signature.parameters[name].default, default)

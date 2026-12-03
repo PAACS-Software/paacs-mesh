@@ -7,6 +7,7 @@
 #include "paacs/geometry/OcctModel.hpp"
 #include "paacs/geometry/CadConstructionBudget.hpp"
 #include "paacs/algo/GeometryMesher.hpp"
+#include "paacs/algo/Hex27Mesher.hpp"
 #include "paacs/algo/PrimitiveMesher.hpp"
 #include <array>
 #include <cstddef>
@@ -47,8 +48,34 @@ struct NativeCadStageEvent {
     bool beginning;
 };
 using NativeCadStageObserver = void (*)(const NativeCadStageEvent&) noexcept;
+enum class CadHexMethod : std::uint8_t { Mapped, Swept };
+struct CadHexControl {
+    CadHexMethod method = CadHexMethod::Mapped;
+    int sourceFaceTag = -1, targetFaceTag = -1;
+    // Mapped U/V/W or swept radial/circumferential/axial. Zero derives a count
+    // from targetSize and, for the swept circumference, CAD error limits.
+    std::array<std::uint32_t, 3> divisions{};
+    std::array<double, 3> endToStartRatios{1, 1, 1};
+    double maximumAdjacentRatio = 1.3;
+    bool quadratic = false;
+    bool curved = false;
+};
+struct NativeCadHexReport {
+    CadHexMethod method = CadHexMethod::Mapped;
+    int sourceFaceTag = -1, targetFaceTag = -1;
+    // For a pair, a zero axis indicates different inferred counts.
+    std::array<std::uint32_t, 3> actualDivisions{};
+    std::uint64_t interfaceQuads = 0;
+    std::array<int, 2> interfaceFaceTags{-1, -1};
+    bool curved = false;
+    std::optional<algo::Hex27Outcome> elevation;
+};
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
+    // Strict Hex8/Hex27 on an affine block, two compatible axis-aligned
+    // blocks with a full shared face, or one recognized straight annulus.
+    // Requires HexDominant elements and ConformingDomain assembly policy.
+    std::optional<CadHexControl> hex;
     // IndependentParts preserves every original solid and its distinct nodes.
     // Parts may overlap; this certifies each part, not a global material domain.
     // Interference reports accompany the result. Default conformity is unchanged.
@@ -452,6 +479,16 @@ struct NativeCadBodyMeshReport {
     const char* chordErrorPolicy="not_reported";
     NativeCadRouteResolutionReport routeResolution;
 };
+enum class NativeCadTet10Geometry : std::uint8_t { Straight, Curved };
+struct NativeCadTet10Report {
+    NativeCadTet10Geometry geometry = NativeCadTet10Geometry::Straight;
+    const char* diagnostic = "not_attempted";
+    std::uint64_t certifiedCells = 0, boundaryTriangles = 0;
+    std::uint64_t midsideNodes = 0, projectedMidsideNodes = 0, work = 0;
+    double maximumMidsideDisplacement = 0, maximumBoundarySampleError = 0;
+    double meshVolume = 0, relativeVolumeError = 0, seconds = 0;
+    Index failedCell = kInvalidIndex;
+};
 struct NativeCadMeshOutcome {
     bool published = false, destinationUnchanged = true;
     NativeCadMeshReason reason = NativeCadMeshReason::InternalError;
@@ -478,6 +515,11 @@ struct NativeCadMeshOutcome {
     std::uint64_t matchedNativeContactTriangles = 0;
     std::uint64_t nativeContactMaximumWorkingPayloadEstimate = 0;
     NativeCadRouteResolutionReport routeResolution;
+    // Present only for an explicit quadratic request. The linear audit and
+    // quality fields above describe its unchanged corner topology.
+    std::optional<NativeCadTet10Report> tet10;
+    // The native audit and quality fields describe the Hex8 source.
+    std::optional<NativeCadHexReport> hex;
 };
 // Native BRep remains the geometric authority. Existing planar/analytic routes
 // run first. The optional surface fallback retains native trim/edge identities

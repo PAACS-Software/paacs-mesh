@@ -31,6 +31,7 @@ set(PAACS_SOURCES
     src/algo/FacetConflictResolver.cpp
     src/algo/HybridMeshingExecutor.cpp
     src/algo/GeometryMesher.cpp
+    src/algo/Hex27Mesher.cpp
     src/algo/MappedHexMesher.cpp
     src/algo/MappedHexWorkspace.cpp
     src/algo/MeshingPlan.cpp
@@ -71,11 +72,17 @@ set(PAACS_SOURCES
     src/core/Parallel.cpp
     src/geometry/BuiltinKernel.cpp
     src/geometry/PolyhedralModel.cpp
+    src/io/ExchangeVerification.cpp
     src/io/MshWriter.cpp
     src/io/VtkWriter.cpp
     src/mesh/MeshAudit.cpp
     src/mesh/LinearVolumeAudit.cpp
     src/mesh/Hex8Jacobian.cpp
+    src/mesh/Prism6Jacobian.cpp
+    src/mesh/Pyramid5Jacobian.cpp
+    src/mesh/QuadraticVolumeAudit.cpp
+    src/mesh/Tet4Jacobian.cpp
+    src/mesh/VolumeMeshQualification.cpp
     src/mesh/PolyhedralMesh.cpp
     src/mesh/Quality.cpp
     src/predicates/Predicates.cpp

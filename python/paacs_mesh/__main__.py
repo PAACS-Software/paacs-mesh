@@ -18,6 +18,7 @@ from . import (
     WorkflowError, InspectionError, compare_meshes, open_mesh, publish_result, read_step, run_saved_recipe,
 )
 from ._cad_common import MAX_JSON_BYTES, json_text, load_json
+from . import audit_archive, verify_export
 from .diagnostics import capabilities, diagnose, format_diagnostics
 from .mesh_archive import CELL_NAMES, atomic_bytes
 from .mesh_inspection import METRICS
@@ -25,7 +26,8 @@ from .cad import (_CONSTRUCTION_LIMITS, _DEFAULT_CONSTRUCTION_EFFORT, _DEFAULT_R
                   _RESOURCE_POLICIES)
 
 
-_COMMANDS = ("capabilities", "inspect", "diagnose", "run", "inspect-mesh", "visualize", "compare")
+_COMMANDS = ("capabilities", "inspect", "diagnose", "run", "inspect-mesh", "visualize",
+             "compare", "audit", "verify-export")
 
 
 def _flush_output():
@@ -124,8 +126,25 @@ def _legacy(argv):
                "Use 'paacs-mesh COMMAND --help' for their options.",
     )
     parser.add_argument("input", type=Path, help="STEP file; transferred to mm")
-    parser.add_argument("output", type=Path, help=".vtk or .paacsmesh destination")
+    parser.add_argument("output", type=Path, help=".vtk, .msh or .paacsmesh destination")
     parser.add_argument("--size", type=float, required=True, help="global target size in mm")
+    parser.add_argument("--dimension", choices=("volume", "surface", "curve"), default="volume")
+    parser.add_argument("--family", choices=("auto", "tet", "hex", "mixed", "tri", "quad", "line"), default="auto")
+    parser.add_argument("--method", choices=("auto", "unstructured", "mapped", "swept",
+                                             "hex-dominant", "wall-layers"), default="auto")
+    parser.add_argument("--order", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--geometry", choices=("auto", "straight", "curved"), default="auto")
+    parser.add_argument("--source-face", type=int, help="CAD tag of the source sweep cap")
+    parser.add_argument("--target-face", type=int, help="CAD tag of the target sweep cap")
+    parser.add_argument("--divisions", nargs=3, type=int, metavar=("U", "V", "W"))
+    parser.add_argument("--grading", nargs=3, type=float, metavar=("U", "V", "W"),
+                        help="end-to-start edge-spacing ratios on the sweep axes")
+    parser.add_argument("--wall-face", action="append", type=int, help="wall CAD tag, repeatable")
+    parser.add_argument("--first-layer-height", type=float, help="first layer thickness in mm")
+    parser.add_argument("--layer-count", type=int)
+    parser.add_argument("--layer-growth", type=float)
+    parser.add_argument("--fit-layers-to-gap", action="store_true",
+                        help="allow fewer complete layers on a uniform annular gap")
     parser.add_argument("--recovery", choices=("standard", "advanced"), default="standard")
     parser.add_argument("--assembly", choices=("preserve_parts", "conforming"), default="preserve_parts")
     parser.add_argument("--face-size", nargs=2, action="append", default=[],
@@ -190,6 +209,12 @@ def _legacy(argv):
                               boundary_first=args.boundary_first,
                               thin_region_ordering=args.thin_region_ordering,
                               trimmed_ray_witnesses=args.trimmed_ray_witnesses,
+                              dimension=args.dimension, family=args.family, method=args.method,
+                              order=args.order, geometry=args.geometry, source_face=args.source_face,
+                              target_face=args.target_face, divisions=args.divisions, grading=args.grading,
+                              wall_faces=args.wall_face, first_layer_height=args.first_layer_height,
+                              layer_count=args.layer_count, layer_growth=args.layer_growth,
+                              fit_layers_to_gap=args.fit_layers_to_gap,
                               construction_effort=args.construction_effort,
                               **{name: getattr(args, name) for name in _CONSTRUCTION_LIMITS})
             mesh.write(args.output)
@@ -215,7 +240,20 @@ def _command_parser(command):
     parser.add_argument("--json", action="store_true", help="write one JSON document to stdout")
     if command in ("inspect-mesh", "visualize", "compare"):
         return _mesh_parser(parser, command)
-    if command == "capabilities":
+    if command in ("audit", "verify-export"):
+        parser.add_argument("archive", type=Path, help="native .paacsmesh archive")
+        parser.add_argument("--max-bytes", type=_resource_cap, default=1 << 30,
+                            help="maximum encoded size of each input file")
+        if command == "audit":
+            parser.description = "Recheck the topology and whole-element Jacobians of a saved volume mesh."
+            parser.add_argument("--require-boundary", action="store_true",
+                                help="require explicit faces for the entire exterior")
+            parser.add_argument("--max-temporary-bytes", type=_resource_cap, default=512 << 20)
+        else:
+            parser.description = "Compare a PAACS VTK or MSH export to its native archive."
+            parser.add_argument("exchange", type=Path, help="PAACS .vtk or .msh export")
+            parser.add_argument("--volume-only", action="store_true", help="expect a volume-only VTK export")
+    elif command == "capabilities":
         parser.description = "Discover supported operations and their limitations."
     elif command == "inspect":
         parser.description = "Inspect one bounded page of source-bound CAD entities."
@@ -415,6 +453,17 @@ def _advanced(command, argv):
         args = _command_parser(command).parse_args(argv)
         if command in ("inspect-mesh", "visualize", "compare"):
             return _mesh_command(command, args)
+        if command in ("audit", "verify-export"):
+            if command == "audit":
+                report = audit_archive(args.archive, require_boundary=args.require_boundary,
+                                       max_bytes=args.max_bytes, max_temporary_bytes=args.max_temporary_bytes)
+                accepted = report["valid"]
+            else:
+                report = verify_export(args.archive, args.exchange, volume_only=args.volume_only,
+                                       max_bytes=args.max_bytes)
+                accepted = report["verified"]
+            _json(report)
+            return 0 if accepted else 1
         if command == "capabilities":
             report = capabilities()
             if args.json:
