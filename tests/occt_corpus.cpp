@@ -16,6 +16,12 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include "paacs/geometry/OcctModel.hpp"
+#include <numbers>
 #include <BRep_Builder.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TopoDS_Compound.hxx>
@@ -88,6 +94,68 @@ void writeEngineeringSteps(const std::filesystem::path &directory) {
                 part.name + ": imported volume");
     }
 }
+// Extruded fluid passage with a rectangular cross section and two tangent
+// straight leads. Keep the original CAD seams at both ends of the bend.
+void writeEngineeringElbows(const std::filesystem::path &directory) {
+    constexpr double radius = 3, width = 1, height = 1.2, lead = 2;
+    constexpr double inner = radius - width / 2, outer = radius + width / 2;
+    auto makeElbow = [&](double angle, double skew) {
+        BRepBuilderAPI_MakeWire wire;
+        auto point = [](double x, double y) { return gp_Pnt(x, y, 0); };
+        auto line = [&](gp_Pnt a, gp_Pnt b) { wire.Add(BRepBuilderAPI_MakeEdge(a, b).Edge()); };
+        auto bendPoint = [&](double r, double theta, double extension = 0.) {
+            return point(r * std::sin(theta) + extension * std::cos(theta),
+                         radius - r * std::cos(theta) + extension * std::sin(theta));
+        };
+        auto arc = [&](double r, bool reverse) {
+            auto a = bendPoint(r, 0), b = bendPoint(r, angle);
+            if (reverse)
+                std::swap(a, b);
+            wire.Add(
+                BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(a, bendPoint(r, angle / 2), b).Value())
+                    .Edge());
+        };
+        line(point(-lead, radius - outer + skew), bendPoint(outer, 0));
+        arc(outer, false);
+        line(bendPoint(outer, angle), bendPoint(outer, angle, lead));
+        line(bendPoint(outer, angle, lead), bendPoint(inner, angle, lead));
+        line(bendPoint(inner, angle, lead), bendPoint(inner, angle));
+        arc(inner, true);
+        line(point(0, radius - inner), point(-lead, radius - inner + skew));
+        line(point(-lead, radius - inner + skew), point(-lead, radius - outer + skew));
+        require(wire.IsDone(), "elbow perimeter");
+        return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(),
+                                     gp_Vec(0, 0, height))
+            .Shape();
+    };
+    gp_Trsf turn;
+    turn.SetRotation(gp_Ax1(gp_Pnt(1, 2, -1), gp_Dir(1, -2, 3)), .72);
+    std::filesystem::create_directories(directory);
+    constexpr double quarter = std::numbers::pi / 2;
+    const auto reference = makeElbow(quarter, 0);
+    auto volume = [&](double angle) { return width * height * (2 * lead + radius * angle); };
+    const std::vector<Fixture> cases{
+        {"rectangular_elbow", reference, volume(quarter)},
+        {"rotated_rectangular_elbow", BRepBuilderAPI_Transform(reference, turn, true).Shape(),
+         volume(quarter)},
+        {"skew_lead_elbow", makeElbow(quarter, .35), volume(quarter)},
+        {"eighth_turn_elbow", makeElbow(quarter / 2, 0), volume(quarter / 2)},
+        {"return_elbow", makeElbow(2 * quarter, 0), volume(2 * quarter)},
+    };
+    for (const auto &part : cases) {
+        const auto file = directory / (part.name + ".step");
+        require(!std::filesystem::exists(file), "refusing to overwrite a STEP fixture");
+        STEPControl_Writer writer;
+        const auto &shape = part.shape;
+        require(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone &&
+                    writer.Write(file.string().c_str()) == IFSelect_RetDone,
+                "elbow STEP export");
+        const auto imported = geo::importOcctCad(file);
+        require(imported.imported() && imported.model->solids().size() == 1 &&
+                    std::abs(imported.model->volume(1) - part.volume) < 1e-8,
+                "elbow STEP volume");
+    }
+}
 } // namespace
 int main(int argc, char **argv) {
     const bool retain = argc == 3 && std::string(argv[1]) == "--fixtures";
@@ -97,6 +165,10 @@ int main(int argc, char **argv) {
                      ("paacs-cad-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--engineering-elbows") {
+            writeEngineeringElbows(argv[2]);
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--engineering-steps") {
             writeEngineeringSteps(argv[2]);
             return 0;

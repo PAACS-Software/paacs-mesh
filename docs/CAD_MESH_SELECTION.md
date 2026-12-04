@@ -7,7 +7,7 @@ selection. Sizes, layer heights and CAD tolerances are in millimetres.
 |---|---|
 | Volume, Tet, order 1 | Audited Tet4 with tagged Tri3 boundary |
 | Volume, Tet, order 2 | Tet10 with a tagged Tri6 boundary on a supported single solid. Straight geometry interpolates edge midpoints. Curved geometry projects eligible shared midsides onto their owning CAD edge or trimmed face and certifies the resulting cells. |
-| Volume, mixed, wall layers | Prism6 on selected walls and a conforming Tet4 core on verified circular CAD sweeps and supported planar ducts. The layer schedule applies inward from each selected wall. |
+| Volume, mixed, wall layers | Prism6 on selected walls and a conforming Tet4 core on verified circular CAD sweeps and supported planar ducts and rectangular elbows. The layer schedule applies inward from each selected wall. |
 | Volume, Hex, mapped or swept | All Hex8 on supported blocks, straight annular sweeps and verified planar translations. Order 2 elevates the verified layout to Hex27 with Quad9 boundary faces. |
 | Volume, Hex, auto | A supported native linear route that produces all Hex8 |
 | Volume, mixed, hex-dominant | Supported native hex-dominant routes that contain Hex8 and allow other linear volume cells |
@@ -58,7 +58,19 @@ or the thin annulus fixture for opposing layer stacks. A schedule that leaves
 insufficient room for a valid core refuses with a diagnostic. Each prism is
 checked over its full reference cell, and the interface shares node IDs with
 the core. The report distinguishes achieved height, growth and total thickness.
-On a uniform annular gap or a supported planar duct, set `fit_layers_to_gap=True` to permit dropping
+An extruded rectangular elbow can use the same method across CAD seams. The
+footprint must have two straight leads tangent to a single circular bend, two
+concentric wall radii, a constant width, two planar end sections and two
+parallel planar caps. The bend angle can be up to 180 degrees. Select all
+three side faces of the inner wall, the outer wall, or both. On the example
+rectangular elbow the chains are [1, 2, 3] and [5, 6, 7]. Selection order
+is immaterial. The mesh shares node IDs at each seam and reports the measured
+normal layer heights separately for each CAD face. The chord bound applies
+to the faceted cylindrical walls. Caps, inlets and outlets remain planar.
+Twisted profiles, varying radii, partial wall chains and sharp elbows require
+other meshing routes.
+
+On a uniform annular gap or a supported planar or rectangular elbow duct, set `fit_layers_to_gap=True` to permit dropping
 complete layers nearest the core. The first height and growth are preserved,
 and the report records the reduced count on each wall. A request still
 refuses if even the first layers consume the core.

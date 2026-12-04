@@ -37,3 +37,16 @@ The [exchange checks](../../../../docs/MESH_EXCHANGE.md) describe how to
 repeat the optional Kratos and Netgen imports.
 
 Run `python benchmarks/qualify_engineering_steps.py --output engineering.json` with an installed wheel to measure mesh time, process peak memory, shape quality and CAD-volume error across three target sizes.
+
+## Rectangular elbows
+
+The 1.2.5 fixture generator also accepts --engineering-elbows followed by a new
+directory. It writes rectangular_elbow.step and rotated_rectangular_elbow.step.
+Both have a 1 x 1.2 mm rectangular cross section, 2 mm straight leads and
+a 90-degree bend about a 3 mm centerline radius. Their analytic volume is
+1.2 (4 + 3 pi / 2) cubic millimetres. The imported boundary has ten face tags.
+A third file, skew_lead_elbow.step, offsets the entry by 0.35 mm. Its topology
+and volume match the reference elbow, but its lead meets the bend at an angle.
+The wall-layer method must refuse this shape.
+The eighth_turn_elbow.step and return_elbow.step fixtures use 45- and 180-degree
+bends. Their analytical volumes are 1.2 (4 + 3 pi / 4) and 1.2 (4 + 3 pi).

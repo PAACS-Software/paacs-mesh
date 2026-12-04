@@ -9,7 +9,7 @@ Applications can link the core library directly through `PAACS::mesh`. It uses
 the C++ standard library and platform threads. The STEP adapter, CLI tools and
 debug UI bridge are optional.
 
-**Release line** · [1.2.4 local candidate](RELEASE_NOTES.md) ·
+**Release line** · [1.2.5 local candidate](RELEASE_NOTES.md) ·
 [Publication gates](docs/PYPI_RELEASE.md) · [Roadmap](docs/ROADMAP.md)
 
 Version 1.2.1 adds an optional [staged Python pipeline](docs/PIPELINE.md) for
@@ -28,6 +28,8 @@ groups, and [STEP exchange bundles](docs/MESH_EXCHANGE.md).
 The 1.2.4 candidate adds native MDPA and VOL readback, Tet4 for rectilinear
 pockets and junctions, Hex8/Hex27 for polygonal straight sweeps and fitted
 Prism6/Tet4 layers for supported planar ducts.
+The 1.2.5 candidate carries those layers across the CAD seams of supported
+rectangular elbows with tangent straight leads.
 [Engineering STEP examples](tests/fixtures/cad/engineering/README.md)
 
 ## Build a first mesh
@@ -49,7 +51,7 @@ Set `PAACS_BUILD_CLI=OFF` and `PAACS_BUILD_TESTS=OFF` for a library-only build.
 An application can then use the installed package:
 
 ```cmake
-find_package(PAACSMesh 1.2.4 EXACT CONFIG REQUIRED)
+find_package(PAACSMesh 1.2.5 EXACT CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE PAACS::mesh)
 ```
 
@@ -90,7 +92,7 @@ box.
 ## Python
 
 The [Python STEP interface](docs/PYTHON.md) imports STEP, generates audited
-meshes and exports tagged VTK, MSH, MDPA, VOL, or native archives. The 1.2.4 candidate
+meshes and exports tagged VTK, MSH, MDPA, VOL, or native archives. The 1.2.5 candidate
 targets regular, 64-bit CPython 3.12–3.15 on Windows x64/ARM64, Linux x64/ARM64
 with glibc 2.28 or newer, and macOS ARM64 with a minimum of macOS 15. The same
 macOS wheels must pass installation on macOS 15, 26 and 27. CAD libraries are

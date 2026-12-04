@@ -2,6 +2,7 @@
 """Measure imported engineering STEP meshes in a fresh process for each case."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -24,6 +25,10 @@ CASES = {
     "l_section_hex27": ("l_section", 16, dict(SWEEP, order=2)),
     "thin_l_beam_hex8": ("thin_l_beam", 21.375, SWEEP),
     "thin_l_beam_hex27": ("thin_l_beam", 21.375, dict(SWEEP, order=2)),
+    "elbow_both": ("rectangular_elbow", 1.2*(4+3*math.pi/2),
+                   dict(LAYERS, wall_faces=[1, 2, 3, 5, 6, 7], max_relative_volume_error=.002)),
+    "elbow_rotated_outer": ("rotated_rectangular_elbow", 1.2*(4+3*math.pi/2),
+                            dict(LAYERS, wall_faces=[1, 2, 3], max_relative_volume_error=.002)),
 }
 
 

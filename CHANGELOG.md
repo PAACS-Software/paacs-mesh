@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.5 (local candidate)
+
+- Carry Prism6 layers across the tangent straight/arc/straight side walls of supported extruded rectangular elbows. Each CAD seam has a single shared set of mesh nodes.
+- Select either complete wall chain or both. Check the faceted bend against the requested chord and volume bounds and report the achieved normal height on each original CAD face.
+
 ## 1.2.4 (local candidate)
 
 - Generate conforming Prism6 wall layers and Tet4 cores in supported planar ducts, including opposing sloping walls. Report achieved heights, growth and the minimum distance between the selected wall and its opposite.

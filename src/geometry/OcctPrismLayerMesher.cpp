@@ -6,6 +6,7 @@
 #include "paacs/geometry/OcctPrismLayerMesher.hpp"
 #include "OcctPrimitiveRecognition.hpp"
 #include "OcctStarMesher.hpp"
+#include "OcctElbowStrip.hpp"
 #include "paacs/algo/LayeredPatchMesher.hpp"
 #include "paacs/mesh/Prism6Jacobian.hpp"
 #include "paacs/predicates/Predicates.hpp"
@@ -293,6 +294,162 @@ void checkExterior(const mesh::Mesh& mixed, std::uint64_t triangles, std::uint64
     out.exteriorEmbedded = true;
 }
 
+struct DuctCounts {
+    std::uint64_t bytes, tets, prisms, exteriorTriangles;
+};
+
+DuctCounts reserveDuctGrid(int nu, int nv, int lower, int core, int upper, Work &work,
+                           mesh::Mesh &mixed) {
+    const auto &o = work.options;
+    const int nw = lower + core + upper;
+    const auto patches = multiply(nu, nv);
+    const auto nodes = multiply(multiply(nu + 1, nv + 1), nw + 1);
+    require(nodes <= o.maximumNodes && nodes <= INT32_MAX, Reason::BudgetExceeded);
+    const auto tets = multiply(multiply(patches, core), 6);
+    const auto prisms = multiply(multiply(patches, lower + upper), 2);
+    const auto endTris = multiply(patches, 4);
+    const auto perimeter = 2ULL * (nu + nv);
+    const auto sideTris = multiply(2ULL * core, perimeter);
+    const auto sideQuads = multiply(lower + upper, perimeter);
+    const auto cells = tets + prisms + endTris + sideTris + sideQuads;
+    const auto links = tets * 4 + prisms * 6 + (endTris + sideTris) * 3 + sideQuads * 4;
+    const auto bytes = meshBytes(nodes, cells, links);
+    require(nodes <= o.maximumNodes && cells <= o.maximumCells && links <= INT32_MAX &&
+                bytes <= o.maximumOutputBytes && bytes < o.maximumWorkingBytes,
+            Reason::BudgetExceeded);
+    work.tick(nodes + cells);
+    mixed.reserveAppend(nodes, cells, links);
+    return {bytes, tets, prisms, endTris + sideTris + 2 * sideQuads};
+}
+
+template <class BoundaryFaces>
+void emitDuctCells(int nu, int nv, int lower, int core, int upper, Work &work, mesh::Mesh &mixed,
+                   OcctPrismLayerOutcome &out, int bodyTag, BoundaryFaces faceTags) {
+    const int nw = lower + core + upper;
+    const auto node = [&](int i, int j, int k) -> Index {
+        return (k * (nv + 1) + j) * (nu + 1) + i;
+    };
+    constexpr int tet[6][4] = {{0, 1, 2, 6}, {0, 2, 3, 6}, {0, 3, 7, 6},
+                               {0, 7, 4, 6}, {0, 4, 5, 6}, {0, 5, 1, 6}};
+    out.minimumPrismJacobianBound = infinity;
+    for (int k = 0; k < nw; ++k) {
+        work.tick();
+        const bool layered = k < lower || k >= lower + core;
+        for (int j = 0; j < nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                const std::array n{node(i, j, k),
+                                   node(i + 1, j, k),
+                                   node(i + 1, j + 1, k),
+                                   node(i, j + 1, k),
+                                   node(i, j, k + 1),
+                                   node(i + 1, j, k + 1),
+                                   node(i + 1, j + 1, k + 1),
+                                   node(i, j + 1, k + 1)};
+                if (layered) {
+                    for (int half = 0; half < 2; ++half) {
+                        const std::array ids{n[0], n[1 + half], n[2 + half],
+                                             n[4], n[5 + half], n[6 + half]};
+                        std::array<Vec3, 6> coords;
+                        for (int l = 0; l < 6; ++l)
+                            coords[l] = mixed.node(ids[l]);
+                        const auto jac = mesh::certifyPrism6Jacobian(coords);
+                        require(jac.certified, Reason::InvalidLayerGeometry);
+                        out.minimumPrismJacobianBound =
+                            std::min(out.minimumPrismJacobianBound, jac.minimumJacobian);
+                        mixed.addCell(Type::Prism6, ids, {3, bodyTag});
+                    }
+                } else
+                    for (const auto &t : tet)
+                        mixed.addCell(Type::Tet4, {n[t[0]], n[t[1]], n[t[2]], n[t[3]]},
+                                      {3, bodyTag});
+                const auto tags = faceTags(i, j, k);
+                for (unsigned f = 0; f < tags.size(); ++f) {
+                    if (!tags[f])
+                        continue;
+                    const auto &quad = topo::detail::kHexFaces[f];
+                    const auto q = [&](unsigned slot) {
+                        return n[quad.v[(slot + (f >= 4 ? 1 : 0)) % 4]];
+                    };
+                    const mesh::Classification cls{2, tags[f]};
+                    if (layered && f >= 2)
+                        mixed.addCell(Type::Quad4, {q(0), q(1), q(2), q(3)}, cls);
+                    else {
+                        mixed.addCell(Type::Tri3, {q(0), q(1), q(2)}, cls);
+                        mixed.addCell(Type::Tri3, {q(0), q(2), q(3)}, cls);
+                    }
+                }
+            }
+    }
+}
+
+void qualifyDuct(const OcctModel &model, const GSolid &solid, const mesh::Mesh &mixed,
+                 const DuctCounts &counts, Work &work, OcctPrismLayerOutcome &out) {
+    const auto &o = work.options;
+    auto audit = o.auditLimits;
+    audit.cellVolumes = {};
+    audit.cancellation = o.cancellation;
+    audit.maximumTemporaryBytes =
+        std::min(audit.maximumTemporaryBytes, o.maximumWorkingBytes - counts.bytes);
+    out.audit = mesh::auditLinearVolumeBoundary(mixed, audit);
+    require(!out.audit.budgetExceeded, Reason::BudgetExceeded);
+    require(!out.audit.cancelled, Reason::Cancelled);
+    require(!out.audit.allocationFailed, Reason::AllocationFailed);
+    require(out.audit.valid, Reason::BoundaryAuditFailed);
+    out.quality = algo::analyzeMixedMeshQuality(mixed);
+    require(!out.quality.allocationFailed, Reason::AllocationFailed);
+    require(out.quality.valid, Reason::InvalidLayerGeometry);
+    out.meshVolume = out.quality.totalVolume;
+    out.cadVolume = model.volume(solid.tag());
+    out.relativeVolumeError = std::abs(out.meshVolume - out.cadVolume) / out.cadVolume;
+    require(out.relativeVolumeError <= o.maximumRelativeVolumeError, Reason::GeometryTolerance);
+    const auto validationStart = work.used;
+    for (Index id = 0; id < mixed.cellCount(); ++id) {
+        const auto &cell = mixed.cell(id);
+        if (cell.onEntity.dim != 2)
+            continue;
+        work.tick();
+        require(work.used - validationStart <= o.maximumValidationWork, Reason::BudgetExceeded);
+        Vec3 center{};
+        const int n = mesh::nodesPerCell(cell.type);
+        for (int j = 0; j < n; ++j)
+            center = center + mixed.node(mixed.cellNodes(id)[j]);
+        center = center / double(n);
+        Vec2 uv;
+        Vec3 projected;
+        require(model.face(cell.onEntity.tag)->projectPoint(center, uv, projected) &&
+                    (center - projected).norm() <=
+                        (model.face(cell.onEntity.tag)->kind() == SurfaceKind::Cylinder
+                             ? out.chordErrorBound
+                             : 0.) +
+                            std::max(1e-9, 8 * model.tolerance(2, cell.onEntity.tag)),
+                Reason::GeometryTolerance);
+    }
+    checkExterior(mixed, counts.exteriorTriangles, counts.bytes, out.meshVolume, work, out,
+                  o.maximumValidationWork - (work.used - validationStart));
+    out.prism6 = counts.prisms;
+    out.tet4 = counts.tets;
+}
+
+template <class PointAt>
+void measureColumn(OcctPrismLayerPatchReport &patch, Vec3 normal, unsigned count, PointAt at) {
+    double previous = 0;
+    for (unsigned k = 1; k <= count; ++k) {
+        const double height = std::abs((at(k) - at(k - 1)).dot(normal));
+        require(height > 0 && std::isfinite(height), Reason::InvalidLayerGeometry);
+        if (k == 1) {
+            patch.minimumFirstLayerThickness = std::min(patch.minimumFirstLayerThickness, height);
+            patch.maximumFirstLayerThickness = std::max(patch.maximumFirstLayerThickness, height);
+        } else {
+            patch.minimumGrowth = std::min(patch.minimumGrowth, height / previous);
+            patch.maximumGrowth = std::max(patch.maximumGrowth, height / previous);
+        }
+        previous = height;
+    }
+    const double depth = std::abs((at(count) - at(0)).dot(normal));
+    patch.minimumTotalThickness = std::min(patch.minimumTotalThickness, depth);
+    patch.maximumTotalThickness = std::max(patch.maximumTotalThickness, depth);
+}
+
 // Opposite planar quadrilateral patches with four parallel straight joining
 // edges. The gap can vary across the patch. Heights are measured perpendicular
 // to each original CAD plane, including when the two planes are not parallel.
@@ -402,24 +559,8 @@ void planarLayers(const OcctModel &model, const GSolid &solid, Work &work,
     const int nv = steps(std::max(tangential(1), tangential(3)));
     const int core = steps(maxGap - consumed(count));
     const int lower = static_cast<int>(count), upper = both ? lower : 0, nw = lower + core + upper;
-    const auto patches = multiply(nu, nv);
-    const auto nodes = multiply(multiply(nu + 1, nv + 1), nw + 1);
-    require(nodes <= o.maximumNodes && nodes <= INT32_MAX, Reason::BudgetExceeded);
-    const auto tets = multiply(multiply(patches, core), 6);
-    const auto prisms = multiply(multiply(patches, lower + upper), 2);
-    const auto endTris = multiply(patches, 4);
-    const auto perimeter = 2ULL * (nu + nv);
-    const auto sideTris = multiply(2ULL * core, perimeter);
-    const auto sideQuads = multiply(lower + upper, perimeter);
-    const auto cells = tets + prisms + endTris + sideTris + sideQuads;
-    const auto links = tets * 4 + prisms * 6 + (endTris + sideTris) * 3 + sideQuads * 4;
-    const auto bytes = meshBytes(nodes, cells, links);
-    require(nodes <= o.maximumNodes && cells <= o.maximumCells && links <= INT32_MAX &&
-                bytes <= o.maximumOutputBytes && bytes < o.maximumWorkingBytes,
-            Reason::BudgetExceeded);
-    work.tick(nodes + cells);
     mesh::Mesh mixed;
-    mixed.reserveAppend(nodes, cells, links);
+    const auto counts = reserveDuctGrid(nu, nv, lower, core, upper, work, mixed);
     const auto blend = [](const auto &q, double u, double v) {
         return (q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[3] * (1 - u) + q[2] * u) * v;
     };
@@ -465,100 +606,14 @@ void planarLayers(const OcctModel &model, const GSolid &solid, Work &work,
     const auto node = [&](int i, int j, int k) -> Index {
         return (k * (nv + 1) + j) * (nu + 1) + i;
     };
-    constexpr int tet[6][4] = {{0, 1, 2, 6}, {0, 2, 3, 6}, {0, 3, 7, 6},
-                               {0, 7, 4, 6}, {0, 4, 5, 6}, {0, 5, 1, 6}};
-    out.minimumPrismJacobianBound = infinity;
-    for (int k = 0; k < nw; ++k) {
-        work.tick();
-        const bool layered = k < lower || k >= lower + core;
-        for (int j = 0; j < nv; ++j)
-            for (int i = 0; i < nu; ++i) {
-                const std::array n{node(i, j, k),
-                                   node(i + 1, j, k),
-                                   node(i + 1, j + 1, k),
-                                   node(i, j + 1, k),
-                                   node(i, j, k + 1),
-                                   node(i + 1, j, k + 1),
-                                   node(i + 1, j + 1, k + 1),
-                                   node(i, j + 1, k + 1)};
-                if (layered) {
-                    for (int half = 0; half < 2; ++half) {
-                        const std::array ids{n[0], n[1 + half], n[2 + half],
-                                             n[4], n[5 + half], n[6 + half]};
-                        std::array<Vec3, 6> coords;
-                        for (int l = 0; l < 6; ++l)
-                            coords[l] = mixed.node(ids[l]);
-                        const auto jac = mesh::certifyPrism6Jacobian(coords);
-                        require(jac.certified, Reason::InvalidLayerGeometry);
-                        out.minimumPrismJacobianBound =
-                            std::min(out.minimumPrismJacobianBound, jac.minimumJacobian);
-                        mixed.addCell(Type::Prism6, ids, {3, solid.tag()});
-                    }
-                } else
-                    for (const auto &t : tet)
-                        mixed.addCell(Type::Tet4, {n[t[0]], n[t[1]], n[t[2]], n[t[3]]},
-                                      {3, solid.tag()});
-                const std::array tags{k == 0 ? source : 0,       k == nw - 1 ? target : 0,
-                                      j == 0 ? side[0] : 0,      i == nu - 1 ? side[1] : 0,
-                                      j == nv - 1 ? side[2] : 0, i == 0 ? side[3] : 0};
-                for (unsigned f = 0; f < tags.size(); ++f) {
-                    if (!tags[f])
-                        continue;
-                    const auto &quad = topo::detail::kHexFaces[f];
-                    const auto q = [&](unsigned slot) {
-                        return n[quad.v[(slot + (f >= 4 ? 1 : 0)) % 4]];
-                    };
-                    const mesh::Classification cls{2, tags[f]};
-                    if (layered && f >= 2)
-                        mixed.addCell(Type::Quad4, {q(0), q(1), q(2), q(3)}, cls);
-                    else {
-                        mixed.addCell(Type::Tri3, {q(0), q(1), q(2)}, cls);
-                        mixed.addCell(Type::Tri3, {q(0), q(2), q(3)}, cls);
-                    }
-                }
-            }
-    }
-    auto audit = o.auditLimits;
-    audit.cellVolumes = {};
-    audit.cancellation = o.cancellation;
-    audit.maximumTemporaryBytes =
-        std::min(audit.maximumTemporaryBytes, o.maximumWorkingBytes - bytes);
-    out.audit = mesh::auditLinearVolumeBoundary(mixed, audit);
-    require(!out.audit.budgetExceeded, Reason::BudgetExceeded);
-    require(!out.audit.cancelled, Reason::Cancelled);
-    require(!out.audit.allocationFailed, Reason::AllocationFailed);
-    require(out.audit.valid, Reason::BoundaryAuditFailed);
-    out.quality = algo::analyzeMixedMeshQuality(mixed);
-    require(!out.quality.allocationFailed, Reason::AllocationFailed);
-    require(out.quality.valid, Reason::InvalidLayerGeometry);
-    out.meshVolume = out.quality.totalVolume;
-    out.cadVolume = model.volume(solid.tag());
-    out.relativeVolumeError = std::abs(out.meshVolume - out.cadVolume) / out.cadVolume;
-    require(out.relativeVolumeError <= o.maximumRelativeVolumeError, Reason::GeometryTolerance);
-    const auto validationStart = work.used;
-    for (Index id = 0; id < mixed.cellCount(); ++id) {
-        const auto &cell = mixed.cell(id);
-        if (cell.onEntity.dim != 2)
-            continue;
-        work.tick();
-        require(work.used - validationStart <= o.maximumValidationWork, Reason::BudgetExceeded);
-        Vec3 center{};
-        const int n = mesh::nodesPerCell(cell.type);
-        for (int j = 0; j < n; ++j)
-            center = center + mixed.node(mixed.cellNodes(id)[j]);
-        center = center / double(n);
-        Vec2 uv;
-        Vec3 projected;
-        require(model.face(cell.onEntity.tag)->projectPoint(center, uv, projected) &&
-                    (center - projected).norm() <=
-                        std::max(1e-9, 8 * model.tolerance(2, cell.onEntity.tag)),
-                Reason::GeometryTolerance);
-    }
-    checkExterior(mixed, endTris + sideTris + 2 * sideQuads, bytes, out.meshVolume, work, out,
-                  o.maximumValidationWork - (work.used - validationStart));
-    out.prism6 = prisms;
-    out.tet4 = tets;
-    out.interfaceTriangles = 2 * patches * (both ? 2 : 1);
+    emitDuctCells(nu, nv, lower, core, upper, work, mixed, out, solid.tag(),
+                  [&](int i, int j, int k) {
+                      return std::array{k == 0 ? source : 0,       k == nw - 1 ? target : 0,
+                                        j == 0 ? side[0] : 0,      i == nu - 1 ? side[1] : 0,
+                                        j == nv - 1 ? side[2] : 0, i == 0 ? side[3] : 0};
+                  });
+    qualifyDuct(model, solid, mixed, counts, work, out);
+    out.interfaceTriangles = 2ULL * nu * nv * (both ? 2 : 1);
     out.layersReduced = count != o.layers;
     for (int tag : o.wallFaceTags) {
         OcctPrismLayerPatchReport patch;
@@ -576,27 +631,168 @@ void planarLayers(const OcctModel &model, const GSolid &solid, Work &work,
                 const auto at = [&](int k) {
                     return mixed.node(node(i, j, upperWall ? nw - k : k));
                 };
-                double previous = 0;
-                for (unsigned k = 1; k <= count; ++k) {
-                    const double height = std::abs((at(k) - at(k - 1)).dot(normal));
-                    require(height > 0 && std::isfinite(height), Reason::InvalidLayerGeometry);
-                    if (k == 1) {
-                        patch.minimumFirstLayerThickness =
-                            std::min(patch.minimumFirstLayerThickness, height);
-                        patch.maximumFirstLayerThickness =
-                            std::max(patch.maximumFirstLayerThickness, height);
-                    } else {
-                        patch.minimumGrowth = std::min(patch.minimumGrowth, height / previous);
-                        patch.maximumGrowth = std::max(patch.maximumGrowth, height / previous);
-                    }
-                    previous = height;
-                }
-                const double depth = std::abs((at(count) - at(0)).dot(normal));
-                patch.minimumTotalThickness = std::min(patch.minimumTotalThickness, depth);
-                patch.maximumTotalThickness = std::max(patch.maximumTotalThickness, depth);
+                measureColumn(patch, normal, count, at);
             }
         out.patches.push_back(patch);
     }
+    out.reason = Reason::None;
+    out.published = true;
+    out.destinationUnchanged = false;
+    destination.swap(mixed);
+}
+
+// A seam station is shared by both adjoining patches and both cores.
+// Make one column per station, independently of the wall tag selection order.
+void elbowLayers(const OcctModel &model, const GSolid &solid, Work &work,
+                 OcctPrismLayerOutcome &out, mesh::Mesh &destination) {
+    const auto &o = work.options;
+    const auto geometry = detail::recognizeElbowStrip(model, solid);
+    require(geometry.has_value(), Reason::UnsupportedBody);
+    const auto &strip = *geometry;
+    std::set<int> requested(o.wallFaceTags.begin(), o.wallFaceTags.end());
+    require(requested.size() == o.wallFaceTags.size(), Reason::InvalidRequest);
+    bool selected[2]{};
+    for (int side = 0; side < 2; ++side) {
+        int matched = 0;
+        for (const auto &edge : strip.side[side])
+            matched += requested.erase(edge.face) != 0;
+        require(matched == 0 || matched == 3, Reason::UnsupportedWallFace);
+        selected[side] = matched == 3;
+    }
+    require(requested.empty() && (selected[0] || selected[1]), Reason::UnsupportedWallFace);
+    algo::LayerScheduleRequest request;
+    request.wallLayers = o.layers;
+    request.firstLayerThickness = o.firstLayerThickness;
+    request.growthRatio = request.maximumAllowedGrowth = o.growthRatio;
+    request.maximumBytes = std::min(request.maximumBytes, o.maximumWorkingBytes);
+    request.totalDepth = 0;
+    const auto schedule = algo::planLayerSchedule(request);
+    require(schedule.reason != algo::LayerScheduleReason::AllocationFailed,
+            Reason::AllocationFailed);
+    require(schedule.planned, Reason::BudgetExceeded);
+    const int sides = int(selected[0]) + int(selected[1]);
+    auto count = o.layers;
+    while (o.fitLayersToGap && count && sides * schedule.offsets[count] >= strip.gap * (1 - 1e-12))
+        --count;
+    require(count && sides * schedule.offsets[count] < strip.gap * (1 - 1e-12),
+            Reason::LayersConsumeCore);
+    auto divisions = [](double n) {
+        require(std::isfinite(n) && n <= 1000000, Reason::BudgetExceeded);
+        return std::max(1, int(std::ceil(n)));
+    };
+    const int lower = selected[0] ? int(count) : 0, upper = selected[1] ? int(count) : 0;
+    const double residual = strip.gap - sides * schedule.offsets[count];
+    const int core = divisions(residual / o.targetSize), nw = lower + core + upper;
+    const int nv = divisions(strip.rise.norm() / o.targetSize);
+    const double chord = o.maximumChordError > 0
+                             ? o.maximumChordError
+                             : std::min(.01 * o.targetSize, .002 * strip.radius);
+    // Sagitta = 2 R sin^2(delta/4). The angular cap also bounds
+    // the relative annular-sector volume deficit 1 - sin(delta)/delta.
+    const double angleLimit =
+        std::min(4 * std::asin(std::sqrt(std::min(.5, chord / (2 * strip.radius)))),
+                 std::sqrt(4 * o.maximumRelativeVolumeError));
+    std::array<int, 3> steps;
+    for (int s = 0; s < 3; ++s)
+        steps[s] =
+            divisions(std::max(strip.side[0][s].edge->length(), strip.side[1][s].edge->length()) /
+                      o.targetSize);
+    steps[1] = std::max(steps[1], divisions(strip.angle / angleLimit));
+    const int nu = steps[0] + steps[1] + steps[2];
+    const double half = std::sin(strip.angle / (4 * steps[1]));
+    out.chordErrorBound = 2 * strip.radius * half * half;
+    require(out.chordErrorBound <= chord, Reason::GeometryTolerance);
+    out.gapFaces = {strip.side[0][1].face, strip.side[1][1].face};
+    out.minimumColumnGap = strip.gap;
+    auto region = [&](int i) { return i < steps[0] ? 0 : i < steps[0] + steps[1] ? 1 : 2; };
+    mesh::Mesh mixed;
+    auto counts = reserveDuctGrid(nu, nv, lower, core, upper, work, mixed);
+    struct Column {
+        Vec3 a, b;
+    };
+    const auto columnBytes = multiply(nu + 1, sizeof(Column));
+    require(columnBytes <= o.maximumWorkingBytes - counts.bytes, Reason::BudgetExceeded);
+    {
+        std::vector<Column> columns;
+        columns.reserve(nu + 1);
+        for (int s = 0; s < 3; ++s)
+            for (int i = 0; i < steps[s] + int(s == 2); ++i) {
+                const double t = double(i) / steps[s];
+                columns.push_back({strip.side[0][s].point(t), strip.side[1][s].point(t)});
+            }
+        const bool flip =
+            strip.side[0][0].tangent(0).cross(strip.rise).dot(columns[0].b - columns[0].a) < 0;
+        const auto cap = [&](bool end) { return end != flip ? strip.top : strip.base; };
+        auto mask = [&](int face) { return strip.faceBits.at(face); };
+        for (int k = 0; k <= nw; ++k) {
+            const double depth = k <= lower          ? schedule.offsets[k]
+                                 : k >= lower + core ? strip.gap - schedule.offsets[nw - k]
+                                                     : schedule.offsets[lower] +
+                                                           residual * (double(k - lower) / core);
+            for (int j = 0; j <= nv; ++j) {
+                work.tick();
+                const Vec3 rise = strip.rise * (double(flip ? nv - j : j) / nv);
+                const unsigned capMask = (j == 0 || j == nv) ? mask(cap(j == nv)) : 0;
+                for (int i = 0; i <= nu; ++i) {
+                    unsigned entity = capMask;
+                    if (i == 0 || i == nu)
+                        entity |= mask(i == 0 ? strip.inlet : strip.outlet);
+                    if (k == 0 || k == nw) {
+                        const auto &side = strip.side[k == nw];
+                        if (i)
+                            entity |= mask(side[region(i - 1)].face);
+                        if (i < nu)
+                            entity |= mask(side[region(i)].face);
+                    }
+                    const auto found = strip.entities.find(entity);
+                    require(found != strip.entities.end(), Reason::UnsupportedBody);
+                    const auto &c = columns[i];
+                    mixed.addNode(c.a + (c.b - c.a) * (depth / strip.gap) + rise, found->second);
+                }
+            }
+        }
+        emitDuctCells(nu, nv, lower, core, upper, work, mixed, out, solid.tag(),
+                      [&](int i, int j, int k) {
+                          const int s = region(i);
+                          return std::array{k == 0 ? strip.side[0][s].face : 0,
+                                            k == nw - 1 ? strip.side[1][s].face : 0,
+                                            j == 0 ? cap(false) : 0,
+                                            i == nu - 1 ? strip.outlet : 0,
+                                            j == nv - 1 ? cap(true) : 0,
+                                            i == 0 ? strip.inlet : 0};
+                      });
+        for (int side = 0; side < 2; ++side) {
+            if (!selected[side])
+                continue;
+            int first = 0;
+            for (int s = 0; s < 3; ++s) {
+                OcctPrismLayerPatchReport patch;
+                patch.faceTag = strip.side[side][s].face;
+                patch.layers = count;
+                patch.minimumFirstLayerThickness = patch.minimumTotalThickness = infinity;
+                if (count > 1) {
+                    patch.minimumGrowth = infinity;
+                    patch.maximumGrowth = 0;
+                }
+                for (int i = first; i <= first + steps[s]; ++i) {
+                    const auto normal = (columns[i].b - columns[i].a).normalized();
+                    for (int j = 0; j <= nv; ++j) {
+                        work.tick(count);
+                        auto at = [&](unsigned layer) {
+                            const int k = side ? nw - int(layer) : int(layer);
+                            return mixed.node((k * (nv + 1) + j) * (nu + 1) + i);
+                        };
+                        measureColumn(patch, normal, count, at);
+                    }
+                }
+                out.patches.push_back(patch);
+                first += steps[s];
+            }
+        }
+    }
+    qualifyDuct(model, solid, mixed, counts, work, out);
+    out.interfaceTriangles = 2ULL * nu * nv * sides;
+    out.layersReduced = count != o.layers;
     out.reason = Reason::None;
     out.published = true;
     out.destinationUnchanged = false;
@@ -624,12 +820,17 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
             o.growthRatio >= 1 && std::isfinite(o.growthRatio) && o.threads >= 1 && o.threads <= 1024 &&
             o.maximumChordError >= 0 && std::isfinite(o.maximumChordError) &&
             o.maximumRelativeVolumeError > 0 && o.maximumRelativeVolumeError < 1 &&
-            !o.wallFaceTags.empty() && o.wallFaceTags.size() <= 2, Reason::InvalidRequest);
+            !o.wallFaceTags.empty() && o.wallFaceTags.size() <= 6, Reason::InvalidRequest);
         work.tick(o.layers);
         const auto solids = model.solids();
         require(solids.size() == 1, Reason::UnsupportedBody);
         const int bodyTag = solids.front()->tag();
         const auto& faceIds = solids.front()->boundaryFaceTags();
+        if (faceIds.size() == 10) {
+            elbowLayers(model, *solids.front(), work, out, destination);
+            return out;
+        }
+        require(o.wallFaceTags.size() <= 2, Reason::UnsupportedWallFace);
         if (faceIds.size() == 6) {
             planarLayers(model, *solids.front(), work, out, destination);
             return out;

@@ -37,8 +37,14 @@ CASES = (
     ("l_section", sweep_options("2"), 16, {"Hexahedra3D27"}),
 )
 
+ELBOW_CASES = (
+    ("rectangular_elbow", (1, 2, 3, 5, 6, 7)),
+    ("rotated_rectangular_elbow", (7, 6, 5)),
+)
 
-def check_import(path, volume, kinds):
+
+
+def check_import(path, volume, kinds, relative_tolerance=1e-8):
     model = KM.Model()
     part = model.CreateModelPart("Engineering")
     KM.ModelPartIO(str(path.with_suffix("")), KM.IO.READ | KM.IO.SKIP_TIMER).ReadModelPart(part)
@@ -51,7 +57,7 @@ def check_import(path, volume, kinds):
         assert jacobians and all(math.isfinite(j) and j > 0 for j in jacobians), element.Id
         measures.append(geometry.DomainSize())
     assert set(cells) == kinds, cells
-    assert math.isclose(math.fsum(measures), volume, rel_tol=1e-8), math.fsum(measures)
+    assert math.isclose(math.fsum(measures), volume, rel_tol=relative_tolerance), math.fsum(measures)
     body = part.GetSubModelPart("CAD_BODY_1")
     assert {e.Id for e in body.Elements} == {e.Id for e in part.Elements}
     surfaces = {c.Id for c in part.Conditions if c.GetGeometry().LocalSpaceDimension() == 2}
@@ -81,6 +87,16 @@ def main():
                            check=True, timeout=90, stdout=subprocess.DEVNULL)
             cells = check_import(path, volume, kinds)
             print(f"{name} {dict(cells)}: {volume} mm^3", flush=True)
+        for name, walls in ELBOW_CASES:
+            path = Path(directory) / (name + ".mdpa")
+            wall_args = [arg for face in walls for arg in ("--wall-face", str(face))]
+            subprocess.run([str(args.cli.resolve()), str(fixtures / (name + ".step")), ".65",
+                            str(path), "--native-cad", "--family", "mixed", "--method", "wall-layers",
+                            *wall_args, "--first-layer-height", ".04", "--layer-count", "3", "--layer-growth",
+                            "1.2", "--output-format", "mdpa"], check=True, timeout=90, stdout=subprocess.DEVNULL)
+            cells = check_import(path, 1.2*(4+3*math.pi/2), {"Prism3D6", "Tetrahedra3D4"}, .002)
+            print(f"{name} {dict(cells)} within 0.2% of the analytic elbow volume", flush=True)
+
 
 
 if __name__ == "__main__":

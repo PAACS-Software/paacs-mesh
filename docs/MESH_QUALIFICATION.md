@@ -88,3 +88,19 @@ ensures positive clearance. Choose layer depth and a minimum quality threshold
 appropriate to the analysis.
 
 Reproduce the runs with the [engineering fixtures and benchmark](../tests/fixtures/cad/engineering/README.md).
+
+### Rectangular elbow
+
+The 1.2.5 installed-wheel benchmark adds six meshes of the same 90-degree bend.
+It requests at most 0.2% relative volume error at target sizes of 0.90, 0.65
+and 0.45 mm. All six completed with 0.069% volume error against the analytic
+solid. At 0.65 mm the two-wall mesh contains 624 Prism6 and 624 Tet4, with
+minimum shape score 0.143. The rotated single-wall case contains 312 Prism6
+and 624 Tet4, with minimum score 0.164. Mesh generation took 0.20 s and
+0.16 s respectively on the local Windows x64 consumer. Peak working set was
+about 37 MiB in both processes.
+
+The independent MDPA and VOL readers also checked meshes at 0.65 mm with
+the default volume tolerance. For the two selected walls this gives 504 Prism6
+and 504 Tet4. The STEP regression tests compare shared node triples at every
+layer/core interface and common node IDs across the four cylindrical-wall seams.
