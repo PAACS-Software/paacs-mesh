@@ -6,6 +6,7 @@
 #include "paacs/io/MdpaWriter.hpp"
 #include "paacs/topo/ElementTraits.hpp"
 #include "AtomicMeshOutput.hpp"
+#include "ExchangeReader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -166,7 +167,7 @@ void uniqueIds(std::vector<Index>& ids) {
 }
 
 void assignBodyConditions(const Mesh& mesh, const std::map<CellType, Block>& blocks,
-                          std::map<int, Group>& bodies) {
+                          std::map<int, Group>& bodies, std::uint64_t remainingMatches) {
     if (bodies.empty()) return;
     std::map<FaceKey, std::vector<Index>> surfaces;
     for (const auto& [cell, block] : blocks) {
@@ -183,8 +184,12 @@ void assignBodyConditions(const Mesh& mesh, const std::map<CellType, Block>& blo
             const auto* nodes = mesh.cellNodes(id);
             for (unsigned faceIndex = 0; faceIndex < traits.faceCount; ++faceIndex) {
                 const auto found = surfaces.find(volumeFaceKey(nodes, traits, faceIndex));
-                if (found != surfaces.end())
+                if (found != surfaces.end()) {
+                    if (found->second.size() > remainingMatches)
+                        throw std::length_error("MDPA body condition index exceeds its budget");
+                    remainingMatches -= found->second.size();
                     body.conditions.insert(body.conditions.end(), found->second.begin(), found->second.end());
+                }
             }
         }
         uniqueIds(body.conditions);
@@ -193,7 +198,7 @@ void assignBodyConditions(const Mesh& mesh, const std::map<CellType, Block>& blo
 
 void collectMesh(const Mesh& mesh, std::map<CellType, Block>& blocks,
                  std::map<int, Group>& bodies, std::map<int, Group>& faces,
-                 std::map<int, Group>& edges) {
+                 std::map<int, Group>& edges, std::uint64_t maximumMatches = UINT64_MAX) {
     for (Index id = 0; id < mesh.nodeCount(); ++id) {
         const auto& p = mesh.node(id);
         const auto cls = mesh.nodeClass(id);
@@ -226,7 +231,7 @@ void collectMesh(const Mesh& mesh, std::map<CellType, Block>& blocks,
     }
     if (offset != mesh.connectivityCount())
         throw std::invalid_argument("invalid MDPA connectivity length");
-    assignBodyConditions(mesh, blocks, bodies);
+    assignBodyConditions(mesh, blocks, bodies, maximumMatches);
 }
 
 void writeBlocks(std::ostream& out, const Mesh& mesh, const std::map<CellType, Block>& blocks, bool elements) {
@@ -307,6 +312,134 @@ void writeMdpaFile(const Mesh& mesh, const std::filesystem::path& path, const Md
         writeGroups(out, mesh, faces, "CAD_FACE_", seen, nodes);
         writeGroups(out, mesh, edges, "CAD_EDGE_", seen, nodes);
     });
+}
+
+// Read the emitted dialect against the archive. CAD membership is reconstructed
+// from native classifications and complete faces, including shared midside nodes.
+void detail::verifyMdpa(const Mesh &mesh, Reader &read, const ExchangeVerificationLimits &limits,
+                        ExchangeVerificationOutcome &out) {
+    const auto cells = static_cast<std::uint64_t>(mesh.cellCount());
+    const auto nodes = static_cast<std::uint64_t>(mesh.nodeCount());
+    const auto slots = static_cast<std::uint64_t>(mesh.connectivityCount());
+    if (cells * 384 + slots * 32 + nodes * 16 > limits.maximumTemporaryBytes)
+        throw Failure{Reason::ResourceLimit, "mdpa_index"};
+    const MdpaOptions defaults;
+    std::map<CellType, Block> blocks;
+    try {
+        blocks = prepareBlocks(limits.mdpaTypes ? *limits.mdpaTypes : defaults);
+    } catch (const std::invalid_argument &) {
+        throw Failure{Reason::InvalidRequest, "mdpa_types"};
+    }
+    std::map<int, Group> bodies, faces, edges;
+    try {
+        collectMesh(mesh, blocks, bodies, faces, edges, slots);
+    } catch (const std::length_error &) {
+        throw Failure{Reason::ResourceLimit, "mdpa_group_index"};
+    } catch (const std::invalid_argument &) {
+        throw Failure{Reason::InvalidReference, "mdpa_reference"};
+    }
+    const auto line = [&](std::string_view text) {
+        read.skipEmptyLines();
+        read.line(text);
+    };
+    read.field("mdpa_header");
+    line("Begin ModelPartData");
+    line("End ModelPartData");
+    line("Begin Properties 1");
+    line("End Properties");
+    line("Begin Nodes");
+    for (Index id = 0; id < mesh.nodeCount(); ++id) {
+        read.field("node_id", id);
+        read.match(id + 1);
+        read.field("coordinate", id);
+        const auto &p = mesh.node(id);
+        for (const double v : {p.x, p.y, p.z})
+            read.matchCoordinate(v);
+        read.endRecord();
+        ++out.nodesChecked;
+    }
+    line("End Nodes");
+    for (const bool elements : {true, false}) {
+        const std::string section = elements ? "Elements" : "Conditions";
+        std::set<std::string> used;
+        for (const auto &[cell, block] : blocks) {
+            if (block.cells.empty() || (block.traits.dimension == 3) != elements)
+                continue;
+            read.field("cell_type", block.cells.front());
+            read.skipEmptyLines();
+            read.expect("Begin");
+            read.expect(section);
+            const auto name = read.identifier(static_cast<std::size_t>(std::min<std::uint64_t>(
+                limits.maximumTemporaryBytes / blocks.size(), limits.maximumBytes)));
+            if ((limits.mdpaTypes && name != block.name) || !validName(name, block.traits) ||
+                !used.insert(name).second)
+                read.fail(Reason::MeshMismatch);
+            for (const auto &[other, declared] : defaultTypes)
+                if (declared == name && other != cell)
+                    read.fail(Reason::MeshMismatch);
+            read.endRecord();
+            for (const auto id : block.cells) {
+                read.field("cell_id", id);
+                read.match(id + 1);
+                read.field("property_id", id);
+                read.match(1);
+                read.field("connectivity", id);
+                const auto *ids = mesh.cellNodes(id);
+                for (unsigned k = 0; k < block.traits.nodeCount; ++k)
+                    read.match(ids[cell == CellType::Hex27 ? kratosHex27[k] : k] + 1);
+                read.endRecord();
+                ++out.cellsChecked;
+            }
+            line("End " + section);
+        }
+    }
+    const auto verifyIds = [&](std::string_view kind, const auto &ids, const char *field) {
+        if (ids.empty())
+            return;
+        const auto section = std::string("SubModelPart") + std::string(kind);
+        line("Begin " + section);
+        for (const Index id : ids) {
+            read.field(field, id);
+            read.match(id + 1);
+            read.endRecord();
+        }
+        line("End " + section);
+    };
+    std::vector<bool> seen(static_cast<std::size_t>(mesh.nodeCount()));
+    const auto groups = [&](const auto &map, const char *prefix) {
+        for (const auto &[tag, group] : map) {
+            read.field("submodel_part", tag);
+            read.skipEmptyLines();
+            read.expect("Begin");
+            read.expect("SubModelPart");
+            read.matchText(std::string(prefix) + std::to_string(tag));
+            read.endRecord();
+            std::vector<Index> members;
+            for (const auto *records : {&group.elements, &group.conditions})
+                for (const auto id : *records) {
+                    const auto *ids = mesh.cellNodes(id);
+                    for (int k = 0; k < mesh::nodesPerCell(mesh.cell(id).type); ++k) {
+                        if (!seen[ids[k]])
+                            members.push_back(ids[k]);
+                        seen[ids[k]] = true;
+                    }
+                }
+            std::ranges::sort(members);
+            for (const auto id : members)
+                seen[id] = false;
+            verifyIds("Nodes", members, "submodel_node");
+            verifyIds("Elements", group.elements, "submodel_element");
+            verifyIds("Conditions", group.conditions, "submodel_condition");
+            read.field("submodel_part", tag);
+            line("End SubModelPart");
+        }
+    };
+    groups(bodies, "CAD_BODY_");
+    groups(faces, "CAD_FACE_");
+    groups(edges, "CAD_EDGE_");
+    for (Index id = 0; id < mesh.cellCount(); ++id)
+        if (mesh.cell(id).onEntity.tag > 0)
+            ++out.cellClassificationsChecked;
 }
 
 } // namespace paacs::io

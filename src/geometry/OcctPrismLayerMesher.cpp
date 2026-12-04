@@ -14,6 +14,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <set>
+#include "paacs/topo/ElementTraits.hpp"
 
 namespace paacs::geo {
 namespace {
@@ -239,7 +242,8 @@ double emitCells(const mesh::Mesh& core, const std::array<bool, 5>& selected,
 }
 
 void checkExterior(const mesh::Mesh& mixed, std::uint64_t triangles, std::uint64_t outputBytes,
-                   double meshVolume, Work& work, OcctPrismLayerOutcome& out) {
+                   double meshVolume, Work& work, OcctPrismLayerOutcome& out,
+                   std::uint64_t validationBudget=UINT64_MAX) {
     // Side faces are already triangles. The cap quads follow the recognized
     // analytic cap planes, so the diagonalization is only for the shell audit.
     const auto& o = work.options;
@@ -272,7 +276,7 @@ void checkExterior(const mesh::Mesh& mixed, std::uint64_t triangles, std::uint64
     }
     require(triangles == static_cast<std::uint64_t>(exterior.cellCount()), Reason::BoundaryAuditFailed);
     detail::OcctStarOptions limits;
-    limits.maximumWork = o.maximumWork - work.used;
+    limits.maximumWork = std::min(o.maximumWork - work.used, validationBudget);
     limits.maximumBoundaryNodes = nodeLimit;
     limits.maximumBoundaryTriangles = triangles;
     limits.maximumWorkingBytes = o.maximumWorkingBytes - workingBytes;
@@ -287,6 +291,316 @@ void checkExterior(const mesh::Mesh& mixed, std::uint64_t triangles, std::uint64
             std::abs(certificate.signedVolume - meshVolume) <= 1e-9 * meshVolume,
             Reason::BoundaryAuditFailed);
     out.exteriorEmbedded = true;
+}
+
+// Opposite planar quadrilateral patches with four parallel straight joining
+// edges. The gap can vary across the patch. Heights are measured perpendicular
+// to each original CAD plane, including when the two planes are not parallel.
+void planarLayers(const OcctModel &model, const GSolid &solid, Work &work,
+                  OcctPrismLayerOutcome &out, mesh::Mesh &destination) {
+    const auto &o = work.options;
+    const auto faceTags = solid.boundaryFaceTags();
+    std::map<int, std::set<int>> corners;
+    std::map<std::pair<int, int>, int> edgeTags;
+    for (const int tag : faceTags) {
+        work.tick();
+        const auto wires = model.boundaryUses(tag);
+        require(model.face(tag)->kind() == SurfaceKind::Plane && wires.size() == 1 &&
+                    wires.front().edges.size() == 4,
+                Reason::UnsupportedBody);
+        for (const auto &edge : wires.front().edges) {
+            require(model.edge(edge.edgeTag)->kind() == CurveKind::Line && !edge.degenerated,
+                    Reason::UnsupportedBody);
+            corners[tag].insert(edge.startVertexTag);
+            edgeTags.emplace(std::minmax(edge.startVertexTag, edge.endVertexTag), edge.edgeTag);
+        }
+        require(corners[tag].size() == 4, Reason::UnsupportedBody);
+    }
+    const int source = o.wallFaceTags.front();
+    require(corners.contains(source), Reason::UnsupportedWallFace);
+    int target = -1;
+    for (const auto &[tag, ids] : corners) {
+        if (std::ranges::none_of(ids, [&](int id) { return corners.at(source).contains(id); })) {
+            require(target < 0, Reason::UnsupportedBody);
+            target = tag;
+        }
+    }
+    const bool both = o.wallFaceTags.size() == 2;
+    require(target > 0 && (!both || target == o.wallFaceTags.back()), Reason::UnsupportedWallFace);
+    std::array<int, 4> base{}, top{}, side{};
+    std::array<Vec3, 4> a{}, b{};
+    for (int j = 0; j < 4; ++j) {
+        base[j] = model.boundaryUses(source).front().edges[j].startVertexTag;
+        for (const int id : corners.at(target))
+            if (edgeTags.contains(std::minmax(base[j], id))) {
+                require(top[j] == 0, Reason::UnsupportedBody);
+                top[j] = id;
+            }
+        require(top[j] > 0, Reason::UnsupportedBody);
+        a[j] = model.vertex(base[j])->position();
+        b[j] = model.vertex(top[j])->position();
+    }
+    if ((a[1] - a[0]).cross(a[3] - a[0]).dot(b[0] - a[0]) < 0) {
+        std::swap(base[1], base[3]);
+        std::swap(top[1], top[3]);
+        std::swap(a[1], a[3]);
+        std::swap(b[1], b[3]);
+    }
+    require(std::set<int>(top.begin(), top.end()).size() == 4, Reason::UnsupportedBody);
+    const Vec3 axis = (b[0] - a[0]) / (b[0] - a[0]).norm();
+    const auto n0 = model.surfaceDescriptor(source)->axis;
+    const auto n1 = model.surfaceDescriptor(target)->axis;
+    const double cos0 = std::abs(n0.dot(axis)), cos1 = std::abs(n1.dot(axis));
+    require(cos0 > 1e-8 && cos1 > 1e-8, Reason::UnsupportedBody);
+    double minGap = infinity, maxGap = 0;
+    for (int j = 0; j < 4; ++j) {
+        const auto path = b[j] - a[j];
+        const double gap = path.dot(axis);
+        // STEP text rounds transformed coordinates. Bound transverse drift by
+        // both the imported endpoint tolerances and a small angular allowance.
+        const double endpointTol = model.tolerance(0, base[j]) + model.tolerance(0, top[j]);
+        const double alignmentTol = std::max(1e-12 * gap, std::min(endpointTol, 1e-8 * gap));
+        require(gap > 0 && path.cross(axis).norm() <= alignmentTol, Reason::UnsupportedBody);
+        minGap = std::min(minGap, gap);
+        maxGap = std::max(maxGap, gap);
+        const int next = (j + 1) % 4;
+        const std::set ring{base[j], base[next], top[j], top[next]};
+        for (const auto &[tag, ids] : corners)
+            if (ids == ring)
+                side[j] = tag;
+        require(side[j] > 0, Reason::UnsupportedBody);
+    }
+    out.gapFaces = {source, target};
+    out.minimumColumnGap = minGap;
+    algo::LayerScheduleRequest request;
+    request.wallLayers = o.layers;
+    request.firstLayerThickness = o.firstLayerThickness;
+    request.growthRatio = request.maximumAllowedGrowth = o.growthRatio;
+    request.totalDepth = 0;
+    request.maximumBytes = std::min(request.maximumBytes, o.maximumWorkingBytes);
+    const auto schedule = algo::planLayerSchedule(request);
+    require(schedule.reason != algo::LayerScheduleReason::AllocationFailed,
+            Reason::AllocationFailed);
+    require(schedule.planned, Reason::BudgetExceeded);
+    unsigned count = o.layers;
+    const auto consumed = [&](unsigned l) {
+        return schedule.offsets[l] * (1 / cos0 + (both ? 1 / cos1 : 0));
+    };
+    while (o.fitLayersToGap && count && consumed(count) >= minGap * (1 - 1e-12))
+        --count;
+    require(count > 0 && consumed(count) < minGap * (1 - 1e-12), Reason::LayersConsumeCore);
+    const auto steps = [&](double distance) {
+        const double n = std::ceil(distance / o.targetSize);
+        require(std::isfinite(n) && n <= 1000000, Reason::BudgetExceeded);
+        return std::max(1, static_cast<int>(n));
+    };
+    const auto tangential = [&](int j) {
+        const int k = (j + 1) % 4;
+        return std::max((a[j] - a[k]).norm(), (b[j] - b[k]).norm());
+    };
+    const int nu = steps(std::max(tangential(0), tangential(2)));
+    const int nv = steps(std::max(tangential(1), tangential(3)));
+    const int core = steps(maxGap - consumed(count));
+    const int lower = static_cast<int>(count), upper = both ? lower : 0, nw = lower + core + upper;
+    const auto patches = multiply(nu, nv);
+    const auto nodes = multiply(multiply(nu + 1, nv + 1), nw + 1);
+    require(nodes <= o.maximumNodes && nodes <= INT32_MAX, Reason::BudgetExceeded);
+    const auto tets = multiply(multiply(patches, core), 6);
+    const auto prisms = multiply(multiply(patches, lower + upper), 2);
+    const auto endTris = multiply(patches, 4);
+    const auto perimeter = 2ULL * (nu + nv);
+    const auto sideTris = multiply(2ULL * core, perimeter);
+    const auto sideQuads = multiply(lower + upper, perimeter);
+    const auto cells = tets + prisms + endTris + sideTris + sideQuads;
+    const auto links = tets * 4 + prisms * 6 + (endTris + sideTris) * 3 + sideQuads * 4;
+    const auto bytes = meshBytes(nodes, cells, links);
+    require(nodes <= o.maximumNodes && cells <= o.maximumCells && links <= INT32_MAX &&
+                bytes <= o.maximumOutputBytes && bytes < o.maximumWorkingBytes,
+            Reason::BudgetExceeded);
+    work.tick(nodes + cells);
+    mesh::Mesh mixed;
+    mixed.reserveAppend(nodes, cells, links);
+    const auto blend = [](const auto &q, double u, double v) {
+        return (q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[3] * (1 - u) + q[2] * u) * v;
+    };
+    const auto classifier = [&](int i, int j, int k) -> mesh::Classification {
+        const bool end = k == 0 || k == nw;
+        const auto &ring = k == nw ? top : base;
+        const int corner = j == 0    ? (i == 0    ? 0
+                                        : i == nu ? 1
+                                                  : -1)
+                           : j == nv ? (i == nu  ? 2
+                                        : i == 0 ? 3
+                                                 : -1)
+                                     : -1;
+        const int edge = j == 0 ? 0 : i == nu ? 1 : j == nv ? 2 : i == 0 ? 3 : -1;
+        if (corner >= 0) {
+            if (end)
+                return {0, ring[corner]};
+            return {1, edgeTags.at(std::minmax(base[corner], top[corner]))};
+        }
+        if (edge >= 0 && end)
+            return {1, edgeTags.at(std::minmax(ring[edge], ring[(edge + 1) % 4]))};
+        if (edge >= 0)
+            return {2, side[edge]};
+        if (end)
+            return {2, k == 0 ? source : target};
+        return {3, solid.tag()};
+    };
+    for (int k = 0; k <= nw; ++k) {
+        work.tick();
+        for (int j = 0; j <= nv; ++j)
+            for (int i = 0; i <= nu; ++i) {
+                const double u = double(i) / nu, v = double(j) / nv;
+                const auto p = blend(a, u, v), q = blend(b, u, v);
+                const double gap = (q - p).dot(axis);
+                const double along = k <= lower ? schedule.offsets[k] / cos0
+                                     : k >= lower + core
+                                         ? gap - schedule.offsets[nw - k] / cos1
+                                         : schedule.offsets[count] / cos0 +
+                                               (gap - consumed(count)) * double(k - lower) / core;
+                mixed.addNode(k == 0 ? p : k == nw ? q : p + axis * along, classifier(i, j, k));
+            }
+    }
+    const auto node = [&](int i, int j, int k) -> Index {
+        return (k * (nv + 1) + j) * (nu + 1) + i;
+    };
+    constexpr int tet[6][4] = {{0, 1, 2, 6}, {0, 2, 3, 6}, {0, 3, 7, 6},
+                               {0, 7, 4, 6}, {0, 4, 5, 6}, {0, 5, 1, 6}};
+    out.minimumPrismJacobianBound = infinity;
+    for (int k = 0; k < nw; ++k) {
+        work.tick();
+        const bool layered = k < lower || k >= lower + core;
+        for (int j = 0; j < nv; ++j)
+            for (int i = 0; i < nu; ++i) {
+                const std::array n{node(i, j, k),
+                                   node(i + 1, j, k),
+                                   node(i + 1, j + 1, k),
+                                   node(i, j + 1, k),
+                                   node(i, j, k + 1),
+                                   node(i + 1, j, k + 1),
+                                   node(i + 1, j + 1, k + 1),
+                                   node(i, j + 1, k + 1)};
+                if (layered) {
+                    for (int half = 0; half < 2; ++half) {
+                        const std::array ids{n[0], n[1 + half], n[2 + half],
+                                             n[4], n[5 + half], n[6 + half]};
+                        std::array<Vec3, 6> coords;
+                        for (int l = 0; l < 6; ++l)
+                            coords[l] = mixed.node(ids[l]);
+                        const auto jac = mesh::certifyPrism6Jacobian(coords);
+                        require(jac.certified, Reason::InvalidLayerGeometry);
+                        out.minimumPrismJacobianBound =
+                            std::min(out.minimumPrismJacobianBound, jac.minimumJacobian);
+                        mixed.addCell(Type::Prism6, ids, {3, solid.tag()});
+                    }
+                } else
+                    for (const auto &t : tet)
+                        mixed.addCell(Type::Tet4, {n[t[0]], n[t[1]], n[t[2]], n[t[3]]},
+                                      {3, solid.tag()});
+                const std::array tags{k == 0 ? source : 0,       k == nw - 1 ? target : 0,
+                                      j == 0 ? side[0] : 0,      i == nu - 1 ? side[1] : 0,
+                                      j == nv - 1 ? side[2] : 0, i == 0 ? side[3] : 0};
+                for (unsigned f = 0; f < tags.size(); ++f) {
+                    if (!tags[f])
+                        continue;
+                    const auto &quad = topo::detail::kHexFaces[f];
+                    const auto q = [&](unsigned slot) {
+                        return n[quad.v[(slot + (f >= 4 ? 1 : 0)) % 4]];
+                    };
+                    const mesh::Classification cls{2, tags[f]};
+                    if (layered && f >= 2)
+                        mixed.addCell(Type::Quad4, {q(0), q(1), q(2), q(3)}, cls);
+                    else {
+                        mixed.addCell(Type::Tri3, {q(0), q(1), q(2)}, cls);
+                        mixed.addCell(Type::Tri3, {q(0), q(2), q(3)}, cls);
+                    }
+                }
+            }
+    }
+    auto audit = o.auditLimits;
+    audit.cellVolumes = {};
+    audit.cancellation = o.cancellation;
+    audit.maximumTemporaryBytes =
+        std::min(audit.maximumTemporaryBytes, o.maximumWorkingBytes - bytes);
+    out.audit = mesh::auditLinearVolumeBoundary(mixed, audit);
+    require(!out.audit.budgetExceeded, Reason::BudgetExceeded);
+    require(!out.audit.cancelled, Reason::Cancelled);
+    require(!out.audit.allocationFailed, Reason::AllocationFailed);
+    require(out.audit.valid, Reason::BoundaryAuditFailed);
+    out.quality = algo::analyzeMixedMeshQuality(mixed);
+    require(!out.quality.allocationFailed, Reason::AllocationFailed);
+    require(out.quality.valid, Reason::InvalidLayerGeometry);
+    out.meshVolume = out.quality.totalVolume;
+    out.cadVolume = model.volume(solid.tag());
+    out.relativeVolumeError = std::abs(out.meshVolume - out.cadVolume) / out.cadVolume;
+    require(out.relativeVolumeError <= o.maximumRelativeVolumeError, Reason::GeometryTolerance);
+    const auto validationStart = work.used;
+    for (Index id = 0; id < mixed.cellCount(); ++id) {
+        const auto &cell = mixed.cell(id);
+        if (cell.onEntity.dim != 2)
+            continue;
+        work.tick();
+        require(work.used - validationStart <= o.maximumValidationWork, Reason::BudgetExceeded);
+        Vec3 center{};
+        const int n = mesh::nodesPerCell(cell.type);
+        for (int j = 0; j < n; ++j)
+            center = center + mixed.node(mixed.cellNodes(id)[j]);
+        center = center / double(n);
+        Vec2 uv;
+        Vec3 projected;
+        require(model.face(cell.onEntity.tag)->projectPoint(center, uv, projected) &&
+                    (center - projected).norm() <=
+                        std::max(1e-9, 8 * model.tolerance(2, cell.onEntity.tag)),
+                Reason::GeometryTolerance);
+    }
+    checkExterior(mixed, endTris + sideTris + 2 * sideQuads, bytes, out.meshVolume, work, out,
+                  o.maximumValidationWork - (work.used - validationStart));
+    out.prism6 = prisms;
+    out.tet4 = tets;
+    out.interfaceTriangles = 2 * patches * (both ? 2 : 1);
+    out.layersReduced = count != o.layers;
+    for (int tag : o.wallFaceTags) {
+        OcctPrismLayerPatchReport patch;
+        patch.faceTag = tag;
+        patch.layers = count;
+        patch.minimumFirstLayerThickness = patch.minimumTotalThickness = infinity;
+        if (count > 1) {
+            patch.minimumGrowth = infinity;
+            patch.maximumGrowth = 0;
+        }
+        const bool upperWall = tag == target;
+        const Vec3 normal = upperWall ? n1 : n0;
+        for (int j = 0; j <= nv; ++j)
+            for (int i = 0; i <= nu; ++i) {
+                const auto at = [&](int k) {
+                    return mixed.node(node(i, j, upperWall ? nw - k : k));
+                };
+                double previous = 0;
+                for (unsigned k = 1; k <= count; ++k) {
+                    const double height = std::abs((at(k) - at(k - 1)).dot(normal));
+                    require(height > 0 && std::isfinite(height), Reason::InvalidLayerGeometry);
+                    if (k == 1) {
+                        patch.minimumFirstLayerThickness =
+                            std::min(patch.minimumFirstLayerThickness, height);
+                        patch.maximumFirstLayerThickness =
+                            std::max(patch.maximumFirstLayerThickness, height);
+                    } else {
+                        patch.minimumGrowth = std::min(patch.minimumGrowth, height / previous);
+                        patch.maximumGrowth = std::max(patch.maximumGrowth, height / previous);
+                    }
+                    previous = height;
+                }
+                const double depth = std::abs((at(count) - at(0)).dot(normal));
+                patch.minimumTotalThickness = std::min(patch.minimumTotalThickness, depth);
+                patch.maximumTotalThickness = std::max(patch.maximumTotalThickness, depth);
+            }
+        out.patches.push_back(patch);
+    }
+    out.reason = Reason::None;
+    out.published = true;
+    out.destinationUnchanged = false;
+    destination.swap(mixed);
 }
 
 } // namespace
@@ -316,6 +630,10 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
         require(solids.size() == 1, Reason::UnsupportedBody);
         const int bodyTag = solids.front()->tag();
         const auto& faceIds = solids.front()->boundaryFaceTags();
+        if (faceIds.size() == 6) {
+            planarLayers(model, *solids.front(), work, out, destination);
+            return out;
+        }
         require(faceIds.size() == 3 || faceIds.size() == 4, Reason::UnsupportedBody);
 
         NativeCadMeshOptions native;

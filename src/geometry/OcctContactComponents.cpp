@@ -272,7 +272,12 @@ NativeCadMeshOutcome buildOcctContactComponents(const OcctModel& original,const 
             if(bodies.size()>1){OcctContactAssemblyStrategy strategy;strategy.cuts=OcctContactCutPolicy::PrincipalFeatureAxes;strategy.radialCuts=2;
                 strategy.maximumAdaptiveCuts=16;strategy.maximumPieceWork=10000000;strategy.controlDeflectionOnAllSurfaces=true;
                 child=buildOcctContactAssembly(*local.model,request,strategy,value);
-            }else child=meshNativeCad(*local.model,request,value);
+            } else {
+                // Extracting a single solid must preserve the conforming assembly's
+                // front selection and the remaining assembly work budget.
+                request.useAdvancingInteriorFront = options.advancingInteriorFrontEnabled(count);
+                child = meshNativeCad(*local.model, request, value);
+            }
             component.finish(nativeCadMeshReasonName(child.reason));
             component.next("partition_assembly");
             budget.collect(child.validationWork);out.preparationSeconds+=child.preparationSeconds;out.generationSeconds+=child.generationSeconds;

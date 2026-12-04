@@ -5,6 +5,7 @@
 
 #include "paacs/io/VolWriter.hpp"
 #include "AtomicMeshOutput.hpp"
+#include "ExchangeReader.hpp"
 #include "paacs/topo/ElementTraits.hpp"
 
 #include <algorithm>
@@ -345,6 +346,92 @@ void writeVolFile(const Mesh& mesh, const std::filesystem::path& path) {
     detail::writeAtomicMeshFile(path, "VOL", [&](std::ostream& stream) {
         serialize(stream, mesh, plan);
     });
+}
+
+void detail::verifyVol(const Mesh &mesh, Reader &read, const ExchangeVerificationLimits &limits,
+                       ExchangeVerificationOutcome &out) {
+    if (static_cast<std::uint64_t>(mesh.cellCount()) * 448 > limits.maximumTemporaryBytes)
+        throw Failure{Reason::ResourceLimit, "vol_index"};
+    VolPlan plan;
+    try {
+        plan = prepare(mesh);
+    } catch (const std::invalid_argument &) {
+        throw Failure{Reason::InvalidReference, "vol_reference"};
+    }
+    const auto section = [&](const char *name, std::size_t count) {
+        read.field(name);
+        read.line(name);
+        read.match(count);
+        read.endRecord();
+    };
+    const auto connectivity = [&](Index id) {
+        const auto type = mesh.cell(id).type;
+        const auto width = mesh::nodesPerCell(type);
+        read.field("cell_type", id);
+        read.match(width);
+        read.field("connectivity", id);
+        for (int k = 0; k < width; ++k)
+            read.match(mesh.cellNodes(id)[netgenSlot(type, k)] + 1);
+        read.endRecord();
+        ++out.cellsChecked;
+        ++out.cellClassificationsChecked;
+    };
+    read.field("vol_header");
+    read.line("# PAACS Mesh");
+    read.line("mesh3d");
+    section("dimension", 3);
+    section("geomtype", 0);
+    section("facedescriptors", plan.descriptors.size());
+    for (const auto &[bc, inside, outside] : plan.descriptors) {
+        read.field("face_descriptor", bc);
+        for (const auto expected : {bc - 1, inside, outside, 0, bc})
+            read.match(expected);
+        read.endRecord();
+    }
+    section("surfaceelements", plan.surfaces.size());
+    for (const auto &row : plan.surfaces) {
+        const auto [bc, inside, outside] = row.descriptor;
+        read.field("boundary_id", row.cell);
+        read.match(bc);
+        read.match(bc);
+        read.field("interface_domains", row.cell);
+        read.match(inside);
+        read.match(outside);
+        connectivity(row.cell);
+    }
+    section("volumeelements", plan.volumeCount);
+    for (Index id = 0; id < mesh.cellCount(); ++id) {
+        const auto &c = mesh.cell(id);
+        if (dimension(c.type) != 3)
+            continue;
+        read.field("domain", id);
+        read.match(plan.domains.at(c.onEntity.tag));
+        connectivity(id);
+    }
+    section("edgesegmentsgi2", 0);
+    section("points", mesh.nodeCount());
+    for (Index id = 0; id < mesh.nodeCount(); ++id) {
+        read.field("coordinate", id);
+        const auto &p = mesh.node(id);
+        for (const double v : {p.x, p.y, p.z})
+            read.matchCoordinate(v);
+        read.endRecord();
+        ++out.nodesChecked;
+    }
+    section("pointelements", 0);
+    const auto names = [&](const char *name, const auto &groups, const char *prefix) {
+        section(name, groups.size());
+        for (const auto &[tag, dense] : groups) {
+            read.field(name, tag);
+            read.match(dense);
+            read.matchText(std::string(prefix) + std::to_string(tag));
+            read.endRecord();
+        }
+    };
+    names("materials", plan.domains, "CAD_BODY_");
+    names("bcnames", plan.boundaries, "CAD_FACE_");
+    read.field("endmesh");
+    read.line("endmesh");
 }
 
 } // namespace paacs::io

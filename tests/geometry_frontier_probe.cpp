@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
         const auto start = std::chrono::steady_clock::now();
         const auto r = algo::meshGeometryModel(*model.model, o, m);
         if (argc > 2 && std::string(argv[2]) == "--require-published")
-            require(r.published, "general tapered duct must publish");
+            require(r.published, name + " must publish");
         if (r.published) {
             require(r.audit.valid, "accepted unaudited mesh");
             require(std::abs(geometry_test::positiveVolume(m) - expected) < expected * 1e-8,

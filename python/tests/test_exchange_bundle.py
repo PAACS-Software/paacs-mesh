@@ -47,7 +47,7 @@ class MeshExchangeTests(unittest.TestCase):
                     self.assertEqual(face["exported_group"].get("name", "CAD_FACE_1"), "CAD_FACE_1")
                     check = pm.verify_exchange_bundle(bundle)
                     self.assertTrue(check["verified"])
-                    self.assertEqual(check["readback"] is not None, format in ("vtk", "msh"))
+                    self.assertTrue(check["readback"]["verified"])
                     with self.assertRaises(pm.WorkflowError):
                         pm.publish_exchange(self.model, self.tet, bundle, format=format)
                     output = bundle / f"mesh.{format}"

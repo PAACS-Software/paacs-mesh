@@ -24,7 +24,7 @@ and the native regression jobs in
 The [compatibility guide](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/PYTHON_COMPATIBILITY.md)
 records that evidence and the required release checks. Official releases are
 built and qualified from their own immutable tagged source before publication.
-Version 1.2.3 requires fresh qualification from its own source. The matching
+The 1.2.4 candidate requires fresh qualification from its own source. The matching
 GitHub release carries the publication receipts. Historical PR or earlier
 release results do not substitute for the versioned release checks.
 

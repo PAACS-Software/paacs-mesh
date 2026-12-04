@@ -17,7 +17,7 @@ struct OcctPrismLayerOptions {
     double firstLayerThickness = 0.025;
     double growthRatio = 1.2;
     std::uint32_t layers = 4;
-    // On a concentric annulus, keep the longest common prefix that leaves a
+    // On a concentric annulus or a supported planar duct, keep the longest common prefix that leaves a
     // positive core. The first height and growth are unchanged.
     bool fitLayersToGap = false;
     double maximumChordError = 0;
@@ -57,10 +57,14 @@ struct OcctPrismLayerOutcome {
     double minimumPrismJacobianBound = 0;
     double cadVolume = 0, meshVolume = 0, relativeVolumeError = 0, chordErrorBound = 0;
     std::vector<OcctPrismLayerPatchReport> patches;
+    // Actual surfaces bounding the shortest column of a supported planar duct.
+    std::array<int, 2> gapFaces{-1,-1};
+    double minimumColumnGap = 0;
 };
 
-// Single verified CAD cylinder, concentric annulus or solid circular elbow.
-// Each selected curved wall gets the same inward schedule. The Tet4 core and
+// Single verified CAD cylinder, concentric annulus, solid circular elbow, or
+// six-faced planar duct with straight parallel columns.
+// Each selected wall gets the same inward schedule. The Tet4 core and
 // wall stacks share triangle IDs. Refusals leave the destination intact.
 OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel&, const OcctPrismLayerOptions&,
                                          mesh::Mesh& destination) noexcept;

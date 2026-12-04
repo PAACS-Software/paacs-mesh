@@ -73,7 +73,7 @@ struct NativeCadHexReport {
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
     // Strict Hex8/Hex27 on an affine block, two compatible axis-aligned
-    // blocks with a full shared face, or one recognized straight annulus.
+    // blocks with a full shared face, one straight annulus or a planar polygonal sweep.
     // Requires HexDominant elements and ConformingDomain assembly policy.
     std::optional<CadHexControl> hex;
     // IndependentParts preserves every original solid and its distinct nodes.

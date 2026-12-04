@@ -101,11 +101,16 @@ double qualityThreshold(const py::object& value, const char* name) {
     return number;
 }
 
-std::uint64_t positiveInteger(const py::object& value, const char* name) {
+std::uint64_t unsignedInteger(const py::object& value, const char* name) {
     if (!py::isinstance<py::int_>(value) || py::isinstance<py::bool_>(value))
         throw py::type_error(std::string(name) + " must be an integer, not bool");
     const auto number = PyLong_AsUnsignedLongLong(value.ptr());
     if (PyErr_Occurred()) throw py::error_already_set();
+    return number;
+}
+
+std::uint64_t positiveInteger(const py::object& value, const char* name) {
+    const auto number = unsignedInteger(value, name);
     if (number == 0)
         throw py::value_error(std::string(name) + " must be positive");
     return number;
@@ -604,10 +609,30 @@ py::dict auditArchive(const fs::path& path, bool requireBoundary, const py::obje
     return volumeAuditReport(loadReferenceArchive(path, input), limits);
 }
 
+using MdpaTypes = std::optional<std::map<std::string, std::string>>;
+
+io::MdpaOptions mdpaOptions(const MdpaTypes& elementTypes, const MdpaTypes& conditionTypes) {
+    const auto convert = [](const MdpaTypes& input) {
+        std::map<mesh::CellType, std::string> result;
+        if (!input) return result;
+        using namespace paacs::python::numpy_detail;
+        for (const auto& [kind, name] : *input) {
+            const auto match = std::ranges::find(cellNames, std::string_view(kind));
+            if (match == cellNames.end()) throw py::value_error("unknown MDPA cell type: " + kind);
+            const auto index = static_cast<std::size_t>(match - cellNames.begin());
+            result.emplace(cellTypes[index], name);
+        }
+        return result;
+    };
+    return {convert(elementTypes), convert(conditionTypes)};
+}
+
 py::dict verifyExport(const fs::path& archive, const fs::path& exchange, bool volumeOnly,
-                      const py::object& maximumBytes) {
+                      const py::object& maximumBytes, const MdpaTypes& elementTypes,
+                      const MdpaTypes& conditionTypes) {
     io::ExchangeVerificationLimits limits;
     limits.volumeOnly = volumeOnly;
+    if (elementTypes || conditionTypes) limits.mdpaTypes = mdpaOptions(elementTypes, conditionTypes);
     limits.maximumBytes = positiveInteger(maximumBytes, "max_bytes");
     sdk::MeshArchiveLimits input;
     input.maxBytes = limits.maximumBytes;
@@ -786,6 +811,10 @@ struct MeshResult {
             layerReport["reason"] = geo::occtPrismLayerReasonName(layers.reason);
             layerReport["requested_layers"] = layers.requestedLayers;
             layerReport["layers_reduced"] = layers.layersReduced;
+            if (layers.minimumColumnGap > 0) {
+                layerReport["gap_faces"] = layers.gapFaces;
+                layerReport["minimum_column_gap"] = layers.minimumColumnGap;
+            }
             layerReport["interface_triangles"] = layers.interfaceTriangles;
             layerReport["exterior_embedded"] = layers.exteriorEmbedded;
             layerReport["minimum_prism_jacobian_bound"] = finiteValue(layers.minimumPrismJacobianBound);
@@ -1178,24 +1207,8 @@ struct MeshResult {
         writeExchange(path, [&](const fs::path& destination) { io::writeMshFile(value, destination); });
     }
 
-    using MdpaTypes = std::optional<std::map<std::string, std::string>>;
-
     void writeMdpa(const fs::path& path, const MdpaTypes& elementTypes, const MdpaTypes& conditionTypes) const {
-        const auto convert = [](const MdpaTypes& input) {
-            std::map<mesh::CellType, std::string> result;
-            if (!input) return result;
-            using namespace paacs::python::numpy_detail;
-            for (const auto& [kind, name] : *input) {
-                const auto match = std::ranges::find(cellNames, std::string_view(kind));
-                if (match == cellNames.end()) throw py::value_error("unknown MDPA cell type: " + kind);
-                const auto index = static_cast<std::size_t>(match - cellNames.begin());
-                result.emplace(cellTypes[index], name);
-            }
-            return result;
-        };
-        io::MdpaOptions options;
-        options.elementTypes = convert(elementTypes);
-        options.conditionTypes = convert(conditionTypes);
+        const auto options = mdpaOptions(elementTypes, conditionTypes);
         writeExchange(path, [&](const fs::path& destination) { io::writeMdpaFile(value, destination, options); });
     }
 
@@ -1299,7 +1312,7 @@ struct CadModel {
                 const auto items = divisions.cast<py::sequence>();
                 if (items.size() != 3) throw py::value_error("divisions requires three axis counts");
                 for (std::size_t i = 0; i < 3; ++i) {
-                    const auto count = positiveInteger(items[i], "axis division count");
+                    const auto count = unsignedInteger(items[i], "axis division count");
                     if (count > (std::numeric_limits<std::uint32_t>::max)())
                         throw py::value_error("axis division count is too large");
                     hex.divisions[i] = static_cast<std::uint32_t>(count);
@@ -1720,7 +1733,8 @@ PYBIND11_MODULE(_native, m) {
           "Requalify a saved volume mesh from its coordinates and connectivity.");
     m.def("verify_export", &verifyExport, py::arg("archive"), py::arg("exchange"), py::kw_only(),
           py::arg("volume_only") = false, py::arg("max_bytes") = 1ULL << 30,
-          "Compare a PAACS VTK or MSH file to its native mesh archive.");
+          py::arg("element_types") = py::none(), py::arg("condition_types") = py::none(),
+          "Compare a PAACS VTK, MSH, MDPA or VOL file to its native mesh archive.");
     py::class_<FaceSize>(m, "FaceSize", "Read-only CAD face sizing control, in millimetres.")
         .def(py::init(&faceSize), py::arg("tag"), py::arg("size"), py::kw_only(),
              py::arg("growth") = py::none())
@@ -1783,13 +1797,16 @@ PYBIND11_MODULE(_native, m) {
             return volumeAuditReport(mesh.value, limits);
         }, py::kw_only(), py::arg("require_boundary") = false, py::arg("max_temporary_bytes") = 512ULL << 20)
         .def("verify_export", [](const MeshResult& mesh, const fs::path& path, bool volumeOnly,
-                                const py::object& maximumBytes) {
+                                const py::object& maximumBytes, const MdpaTypes& elementTypes,
+                                const MdpaTypes& conditionTypes) {
             io::ExchangeVerificationLimits limits;
             limits.volumeOnly = volumeOnly;
+            if (elementTypes || conditionTypes) limits.mdpaTypes = mdpaOptions(elementTypes, conditionTypes);
             limits.maximumBytes = positiveInteger(maximumBytes, "max_bytes");
             return exchangeReport(mesh.value, path, limits);
         }, py::arg("path"), py::kw_only(), py::arg("volume_only") = false,
-           py::arg("max_bytes") = 1ULL << 30)
+           py::arg("max_bytes") = 1ULL << 30, py::arg("element_types") = py::none(),
+           py::arg("condition_types") = py::none())
         .def("write_archive", &MeshResult::writeArchive, py::arg("path"));
     py::class_<CadModel>(m, "CadModel")
         .def_property_readonly("info", [](const CadModel& model) {

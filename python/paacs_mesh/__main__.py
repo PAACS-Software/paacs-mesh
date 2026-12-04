@@ -260,11 +260,11 @@ def _command_parser(command):
                                 help="require explicit faces for the entire exterior")
             parser.add_argument("--max-temporary-bytes", type=_resource_cap, default=512 << 20)
         else:
-            parser.description = "Compare a PAACS VTK or MSH export to its native archive."
-            parser.add_argument("exchange", type=Path, help="PAACS .vtk or .msh export")
+            parser.description = "Compare a PAACS VTK, MSH, MDPA or VOL export to its native archive."
+            parser.add_argument("exchange", type=Path, help="PAACS .vtk, .msh, .mdpa or .vol export")
             parser.add_argument("--volume-only", action="store_true", help="expect a volume-only VTK export")
     elif command == "verify-bundle":
-        parser.description = "Verify exchange bundle checksums and perform VTK/MSH mesh readback."
+        parser.description = "Verify exchange bundle checksums and compare the exchange mesh with its native archive."
         parser.add_argument("directory", type=Path, help="exchange bundle directory")
         parser.add_argument("--max-bytes", type=_resource_cap, default=1 << 30,
                             help="maximum encoded size of each input file")

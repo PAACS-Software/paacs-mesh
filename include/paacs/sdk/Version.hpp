@@ -10,7 +10,7 @@
 namespace paacs::sdk {
 inline constexpr std::uint32_t kApiMajor = 1;
 inline constexpr std::uint32_t kApiMinor = 2;
-inline constexpr std::uint32_t kApiPatch = 3;
-inline constexpr const char *kApiVersion = "1.2.3";
+inline constexpr std::uint32_t kApiPatch = 4;
+inline constexpr const char *kApiVersion = "1.2.4";
 inline constexpr std::uint32_t kMeshArchiveVersion = 1;
 } // namespace paacs::sdk

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.4 (local candidate)
+
+- Generate conforming Prism6 wall layers and Tet4 cores in supported planar ducts, including opposing sloping walls. Report achieved heights, growth and the minimum distance between the selected wall and its opposite.
+- Mesh rectilinear pockets and branch junctions with Tet4 and straight polygonal sweeps with Hex8 and Hex27.
+- Verify MDPA and supported VOL files against the native archive, including connectivity, element types and CAD groups.
+- Add original STEP regression cases, a process-isolated engineering benchmark and five independently timed native unit-test groups.
+
 ## 1.2.3
 
 - Export CAD-classified meshes as Kratos MDPA and a supported subset of Netgen VOL.

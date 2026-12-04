@@ -5,6 +5,8 @@
 
 #include "paacs/algo/Meshers.hpp"
 #include "paacs/io/ExchangeVerification.hpp"
+#include "paacs/io/VolWriter.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 
 #include <array>
 #include <chrono>
@@ -261,6 +263,34 @@ void checkMsh(const mesh::Mesh& mesh, const std::filesystem::path& directory) {
     io::writeMshFile({}, path);
     require(io::verifyMeshExchange({}, path).completed, "empty MSH did not verify");
 }
+void checkVolInterface(const std::filesystem::path &dir) {
+    mesh::Mesh m;
+    for (const auto p :
+         std::array<Vec3, 5>{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, -1}}})
+        m.addNode(p);
+    const std::array<std::array<Index, 4>, 2> tets{{{0, 1, 2, 3}, {0, 2, 1, 4}}};
+    for (int t = 0; t < 2; ++t)
+        m.addCell(CellType::Tet4, tets[t], {3, 21 + t});
+    Index interfaceId = kInvalidIndex;
+    for (int t = 0; t < 2; ++t)
+        for (int f = 0; f < 4; ++f) {
+            if (t == 1 && f == 3)
+                continue;
+            const auto &face = topo::detail::kTetFaces[f];
+            const auto &nodes = tets[t];
+            const auto id = m.addCell(
+                CellType::Tri3, {nodes[face.v[0]], nodes[face.v[1]], nodes[face.v[2]]}, {2, 1 + f});
+            if (f == 3)
+                interfaceId = id;
+        }
+    const auto path = dir / "domains.vol";
+    io::writeVolFile(m, path);
+    require(io::verifyMeshExchange(m, path).completed, "valid VOL two-domain mesh refused");
+    const auto text = contents(path);
+    const auto marker = std::string("\n4 4 1 2 3 ");
+    checkFailure(m, dir / "changed.vol", replace(text, marker, "\n4 4 2 1 3 "),
+                 ExchangeVerificationReason::MeshMismatch, "interface_domains", interfaceId);
+}
 } // namespace
 
 int main() {
@@ -269,6 +299,7 @@ int main() {
         const auto mesh = referenceMesh();
         checkVtk(mesh, directory.path);
         checkMsh(mesh, directory.path);
+        checkVolInterface(directory.path);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -17,31 +17,36 @@ qualification results.
 
 The separate probes deliberately leave the recognized-sweep family:
 
-| Geometry | Current observed result | Meaning |
+| Geometry | 1.2.3 result | Local development result |
 |---|---|---|
-| Tapered hollow duct | Accepted by the constrained Tet4 route; volume, classifications and boundary audited | One non-sweepable, multiply connected polyhedral solid is supported. |
-| Pocketed block | Refused at boundary edge discovery: `NonStarEdgeCavity` | Valid input geometry reaches a recovery configuration outside the current accepted edge-cavity operation. |
-| Branching junction | Same bounded `NonStarEdgeCavity` refusal | Junction geometry exposes the same important coverage gap. |
+| Tapered hollow duct | Accepted by constrained Tet4 | Continues to pass its publication gate. |
+| Pocketed block | Refused during edge recovery | 816 positive Tet4 cells, classified exterior and expected material volume. |
+| Branching junction | Refused during edge recovery | 336 positive Tet4 cells, classified exterior and expected material volume. |
 
-The pocket/junction fixtures use a voxel-union boundary with coplanar face
-subdivisions, at target size 0.7 and meshing-work budget 500,000. They are
-specific reproducible cases, not evidence that every pocket or junction fails;
-a different boundary partition or resolution can change recovery behavior.
+The pocket and junction probes use voxel-union boundaries with coplanar face
+subdivisions, a target size of 0.7 and a work budget of 500,000. The new
+rectilinear route preserves the original CAD planes and face partitions. All
+three CTest cases now require a published mesh. Historical constrained-recovery
+results are recorded in `evidence/rc10/frontier-final.json`.
 
-Both refused cases keep the destination unchanged. Their probe exit code zero
-means the probe completed and checked rollback, **not** that a mesh was produced.
-Their `published` value is false. The tapered-duct CTest gate explicitly requires
-publication. Fixtures and numerical stage codes are retained in the source and
-`evidence/rc10/frontier-final.json`.
+The separate [engineering STEP corpus](../tests/fixtures/cad/engineering/)
+uses imported solids with analytic material volumes. Both 1.2.3 and the
+development build mesh its blind pocket and branching junction. The new
+coverage on this corpus is a two-wall Prism6/Tet4 mesh on a rectangular duct
+and a narrowing passage, and a straight Hex8 or Hex27 sweep of an L-section.
+The regression tests check for filled voids, face tags, layer dimensions and
+whole-cell validity. Across the six geometry/element combinations at 0.45,
+0.65 and 0.90 mm target size, all 18 local audits passed. All original face
+tags were represented. The largest measured relative volume error against
+the analytic solid was below 4e-13. These results cover the five planar
+fixtures in the corpus.
 
 ## Priority 1 — robust constraint recovery
 
-Make the pocket and junction fixtures accepted without dropping protected
-edges/facets or filling voids. The next implementation should broaden valid local
-recovery cavities, with explicit geometric witnesses; where a cavity cannot be
-safely retriangulated, support a bounded refinement/recovery cycle. New boundary
-vertices require coordinated curve/surface updates and a refreshed ownership
-contract. A retry that simply discards a troublesome boundary is unacceptable.
+Broaden recovery for bodies outside the rectilinear family, using geometric
+witnesses for valid local cavities. Where retriangulation cannot recover a
+constraint, use bounded refinement and coordinate new boundary vertices with
+the curve and surface discretizations.
 
 Acceptance gate: published positive tets, exact classified boundary incidence,
 independent volume/void checks, deterministic output, cancellation and finite

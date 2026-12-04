@@ -49,7 +49,8 @@ def capabilities():
         "mesh_qualification": {
             "archive_volume_families": ["Tet4", "Tet10", "Prism6", "Pyramid5", "Hex8", "Hex27"],
             "whole_cell_jacobians": True,
-            "export_readback": ["PAACS legacy VTK ASCII", "PAACS MSH 4.1 ASCII"],
+            "export_readback": ["PAACS legacy VTK ASCII", "PAACS MSH 4.1 ASCII",
+                                "PAACS MDPA", "PAACS VOL"],
         },
         "input_formats": ["STEP"], "output_formats": ["VTK", "MSH 4.1", "MDPA", "VOL", "paacsmesh"],
         "step_volume_cell_families": ["Tet4", "Tet10", "Prism6", "Hex8", "Hex27", "Pyramid5"],

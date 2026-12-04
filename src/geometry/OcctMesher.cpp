@@ -2089,7 +2089,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             if (o.hex) {
                 need(recognitionReason == NativeCadMeshReason::None &&
                      (o.hex->method == CadHexMethod::Mapped ? !r.analytic :
-                      r.analytic && r.shape.kind == algo::PrimitiveKind::Tube),
+                      (!r.analytic || r.shape.kind == algo::PrimitiveKind::Tube)),
                      NativeCadMeshReason::UnsupportedBody);
             }
             mesh::Mesh body;bool nativeSurface=false,originalFacetCentersCertified=false;
@@ -2121,12 +2121,19 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                     control.elements=o.elements==algo::PrimitiveElements::Tet4?algo::GeometryElements::Tet4:algo::GeometryElements::Native;
                     if (o.hex) {
                         const auto& h = *o.hex;
-                        control.strategy = algo::GeometryStrategy::MappedHex8;
+                        const bool sweep = h.method == CadHexMethod::Swept;
+                        if (sweep)
+                            need(!h.curved && !h.divisions[0] && !h.divisions[1] &&
+                                 h.endToStartRatios[0] == 1 && h.endToStartRatios[1] == 1,
+                                 NativeCadMeshReason::UnsupportedControl);
+                        control.strategy = sweep ? algo::GeometryStrategy::LinearPrismSweep :
+                                                   algo::GeometryStrategy::MappedHex8;
+                        control.quadrangulateSweepCap = sweep;
                         control.sourceFaceTag = h.sourceFaceTag;
                         control.layers = h.divisions[2];
                         control.endToStartLayerWidthRatio = h.endToStartRatios[2];
                         control.maximumAdjacentLayerRatio = h.maximumAdjacentRatio;
-                        control.mapped = algo::GeometryMappedControl{
+                        if (!sweep) control.mapped = algo::GeometryMappedControl{
                             h.targetFaceTag, {h.divisions[0], h.divisions[1]},
                             {h.endToStartRatios[0], h.endToStartRatios[1]}};
                     }
@@ -2151,10 +2158,13 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                     const auto& mapped = report.planar.analysis.bodies.front();
                     report.startFaceTag = mapped.sourceFaceTag;
                     report.endFaceTag = mapped.targetFaceTag;
+                    const bool swept = o.hex->method == CadHexMethod::Swept;
+                    need(o.hex->targetFaceTag < 0 || o.hex->targetFaceTag == mapped.targetFaceTag,
+                         NativeCadMeshReason::UnsupportedControl);
                     if (!mappedPair) {
                         out.hex->sourceFaceTag = mapped.sourceFaceTag;
                         out.hex->targetFaceTag = mapped.targetFaceTag;
-                        out.hex->actualDivisions = mapped.mappedDivisions;
+                        out.hex->actualDivisions = swept ? std::array<std::uint32_t, 3>{0, 0, mapped.layers} : mapped.mappedDivisions;
                     } else if (out.bodies.size() == 1) {
                         out.hex->actualDivisions = mapped.mappedDivisions;
                     } else {
@@ -2162,7 +2172,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                             if (out.hex->actualDivisions[axis] != mapped.mappedDivisions[axis])
                                 out.hex->actualDivisions[axis] = 0;
                     }
-                    report.route = "mapped_hex";
+                    report.route = swept ? "planar_swept_hex" : "mapped_hex";
                 }
                 if(!report.planar.published&&o.useNativeSurfaceFallback){
                     need(controls.empty()&&!o.geometry.spatialField&&o.geometry.strategy==algo::GeometryStrategy::Auto&&

@@ -7,6 +7,7 @@
 #include "paacs/algo/GeometryMesher.hpp"
 #include "paacs/geometry/OcctImport.hpp"
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -48,6 +49,45 @@ struct Fixture {
     double volume;
     bool supported = true;
 };
+// Original millimetre-scale solids for the meshing development corpus.
+void writeEngineeringSteps(const std::filesystem::path &directory) {
+    const auto box = [](double x, double y, double z, double w, double d, double h) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), w, d, h).Shape();
+    };
+    const auto fuse = [](const TopoDS_Shape &a, const TopoDS_Shape &b) {
+        BRepAlgoAPI_Fuse joined(a, b);
+        require(joined.IsDone(), "junction union");
+        joined.SimplifyResult();
+        return joined.Shape();
+    };
+    const auto post = box(1, 1, 0, 1, 1, 3);
+    const auto junction = fuse(fuse(post, box(0, 1, 2, 3, 1, 1)), box(1, 0, 1, 1, 3, 1));
+    const auto pocket = BRepAlgoAPI_Cut(box(0, 0, 0, 4, 3, 2), box(1, 1, 1, 2, 1, 2)).Shape();
+    const auto narrowing = prism({{{0, 0}, {4, 0}, {4, .4}, {0, 1}}}, {0, 0, 2});
+    gp_Trsf rotation;
+    rotation.SetRotation(gp_Ax1(gp_Pnt(2, -3, 5), gp_Dir(1, 2, -3)), .61);
+    const std::vector<Fixture> parts{
+        {"rotated_narrowing_duct", BRepBuilderAPI_Transform(narrowing, rotation, true).Shape(), 5.6},
+        {"thin_l_beam", prism({{{0, 0}, {3, 0}, {3, .25}, {.25, .25}, {.25, 2}, {0, 2}}}, {0, 0, 18}), 21.375},
+        {"tight_passage", box(0, 0, 0, 3, 1, .18), .54},
+        {"branch_junction", junction, 7},
+        {"blind_pocket", pocket, 22},
+        {"rectangular_duct", box(0, 0, 0, 4, 2, 1), 8},
+        {"narrowing_passage", narrowing, 5.6},
+        {"l_section", prism({{{0, 0}, {3, 0}, {3, 1}, {1, 1}, {1, 2}, {0, 2}}}, {0, 0, 4}), 16}};
+    std::filesystem::create_directories(directory);
+    for (const auto &part : parts) {
+        const auto path = directory / (part.name + ".step");
+        require(!std::filesystem::exists(path), "refusing to overwrite a STEP fixture");
+        STEPControl_Writer writer;
+        require(writer.Transfer(part.shape, STEPControl_AsIs) == IFSelect_RetDone &&
+                    writer.Write(path.string().c_str()) == IFSelect_RetDone,
+                "STEP fixture write");
+        const auto imported = geo::importPlanarCad(path, {});
+        require(imported.imported() && std::abs(imported.cadVolume - part.volume) < 1e-8,
+                part.name + ": imported volume");
+    }
+}
 } // namespace
 int main(int argc, char **argv) {
     const bool retain = argc == 3 && std::string(argv[1]) == "--fixtures";
@@ -57,6 +97,10 @@ int main(int argc, char **argv) {
                      ("paacs-cad-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--engineering-steps") {
+            writeEngineeringSteps(argv[2]);
+            return 0;
+        }
         std::filesystem::create_directories(directory);
         std::vector<Fixture> fixtures;
         fixtures.push_back({"box", BRepPrimAPI_MakeBox(2., 1., 1.).Shape(), 2});

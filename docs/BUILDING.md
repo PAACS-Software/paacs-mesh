@@ -39,7 +39,7 @@ not a complete content-addressed environment lockfile.
 | PAACS_ENABLE_IPO | OFF | Probe support, then enable LTO/IPO |
 | PAACS_NATIVE_ARCH | OFF | Host-specific optimization; do not distribute as portable binaries |
 | PAACS_SANITIZER | none | none, address-undefined, thread |
-| PAACS_UNIT_TEST_TIMEOUT | 600, or 7200 with a sanitizer | Whole inherited suite timeout, in seconds |
+| PAACS_UNIT_TEST_TIMEOUT | 600, or 7200 with a sanitizer | Timeout for each unit-test group, in seconds |
 
 Preset `gcc16-ipo` enables IPO. Presets `asan` and `tsan` use Debug and the
 corresponding sanitizer; select one per build directory. Pass compiler/path

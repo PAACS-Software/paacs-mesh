@@ -1,6 +1,6 @@
 # Release scope
 
-Version `1.2.2` requires qualification from its own tagged source before PyPI
+Each candidate requires qualification from its own tagged source before PyPI
 publication. The matching GitHub release carries the qualification and
 publication receipts. [Publication gates](PYPI_RELEASE.md)
 Existing release tags and published files remain immutable.

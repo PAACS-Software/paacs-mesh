@@ -19,6 +19,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #if defined(_WIN32)
@@ -2979,17 +2980,27 @@ int main(int argc, char** argv) {
         {"predicates.axiscompare",    testPredicateCompareOnAxisAffine},
         {"delaunay.nonfinite",        testDelaunayRejectsNonFinite},
     };
-    const std::string filter = argc > 1 ? argv[1] : "";
+    const bool grouped = argc == 3 && std::string_view(argv[1]) == "--group";
+    if (argc > 2 && !grouped) return 2;
+    const std::string_view filter = grouped ? argv[2] : argc > 1 ? argv[1] : "";
+    // The catch-all group keeps new registry entries in CTest automatically.
+    const auto group = [](std::string_view name) -> std::string_view {
+        if (name == "t2c.facet_conflict_provider") return "facet_provider";
+        if (name.starts_with("t2c.") || name.starts_with("t2c_cache.")) return "facet_recovery";
+        if (name.starts_with("t3a.") || name.starts_with("t2b.")) return "tet_construction";
+        if (name.starts_with("t4a.") || name.starts_with("t4b.") || name.starts_with("t5.")) return "layer_recovery";
+        return "core";
+    };
     int ran = 0;
-    for (const auto& t : kTests) {
-        if (!filter.empty() &&
-            std::string(t.name).find(filter) == std::string::npos)
-            continue;
-        t.fn();
+    const auto run = [&](std::string_view name, void (*fn)()) {
+        if (grouped ? group(name) != filter : name.find(filter) == name.npos) return;
+        const auto start = std::chrono::steady_clock::now();
+        fn();
+        const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start);
+        std::printf("[duration] %.*s %.3fs\n", int(name.size()), name.data(), seconds.count());
         ++ran;
-    }
-    // External test tables (tests/test_topology.cpp,
-    // tests/test_adjacency.cpp), same filter rules.
+    };
+    for (const auto& t : kTests) run(t.name, t.fn);
     for (auto hook : {paacs_tests::topologyTests, paacs_tests::adjacencyTests,
                       paacs_tests::transactionTests,
                       paacs_tests::bndTests,
@@ -3015,16 +3026,10 @@ int main(int argc, char** argv) {
                        paacs_tests::meshControlLayerTests}) {
         std::size_t n = 0;
         const paacs_tests::Entry* ext = hook(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            if (!filter.empty() &&
-                std::string(ext[i].name).find(filter) == std::string::npos)
-                continue;
-            ext[i].fn();
-            ++ran;
-        }
+        for (std::size_t i = 0; i < n; ++i) run(ext[i].name, ext[i].fn);
     }
     if (!ran) {
-        std::printf("no tests match filter '%s'\n", filter.c_str());
+        std::printf("no tests match filter '%s'\n", filter.data());
         return 2;
     }
     if (gFailures) {

@@ -23,7 +23,8 @@ enum class GeometryStrategy : std::uint8_t {
     MappedHex8,
     LinearPrismSweep,
     BoundaryConformingTet4,
-    Unsupported
+    Unsupported,
+    RectilinearTet4 // Selected internally for verified rectangular face complexes.
 };
 enum class GeometryElements : std::uint8_t { Native, Tet4 };
 enum class GeometryReason : std::uint8_t {
@@ -94,6 +95,8 @@ struct GeometryBodyControl {
     GeometryTetRefinement tetRefinement{};
     // Available when the body explicitly selects MappedHex8.
     std::optional<GeometryMappedControl> mapped;
+    // Split each prepared cap triangle into three conforming quads before a linear sweep.
+    bool quadrangulateSweepCap = false;
 };
 struct GeometryMeshingOptions {
     double targetSize = 0.25;

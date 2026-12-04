@@ -619,8 +619,11 @@ int runNativeCadCli(int argc,char** argv) {
             const auto& layerReport = *selectionReport.layers;
             std::cout << ",\"wall_layers\":{\"reason\":\"" << geo::occtPrismLayerReasonName(layerReport.reason)
                       << "\",\"requested_layers\":" << layerReport.requestedLayers
-                      << ",\"layers_reduced\":" << (layerReport.layersReduced ? "true" : "false")
-                      << ",\"interface_triangles\":" << layerReport.interfaceTriangles
+                      << ",\"layers_reduced\":" << (layerReport.layersReduced ? "true" : "false");
+            if (layerReport.minimumColumnGap > 0)
+                std::cout << ",\"gap_faces\":[" << layerReport.gapFaces[0] << ',' << layerReport.gapFaces[1]
+                          << "],\"minimum_column_gap\":" << layerReport.minimumColumnGap;
+            std::cout << ",\"interface_triangles\":" << layerReport.interfaceTriangles
                       << ",\"exterior_embedded\":" << (layerReport.exteriorEmbedded ? "true" : "false")
                       << ",\"minimum_prism_jacobian_bound\":" << JsonFinite{layerReport.minimumPrismJacobianBound}
                       << ",\"patches\":[";
