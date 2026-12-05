@@ -85,3 +85,17 @@ plate's z=1 mm face and extend 1 mm past its x=6 mm edge.
 |---|---|---:|---:|---:|
 | `overhang_edge_pad.step` | 1 to 2 | 1 | 23 | 1 |
 | `overhang_corner_pad.step` | 3.5 to 4.5 | 0.5 | 23.5 | 1.5 |
+
+## Multi-body rectangular contact
+
+`paacs-occt-corpus --multi-pads DIR` writes two STEP assemblies, each with
+three original solids. Both start with an 8 × 5 × 1 mm plate.
+
+| STEP fixture | First contact | Second contact | Pair with zero shared nodes |
+|---|---|---|---|
+| `two_unequal_pads.step` | Plate and 2 × 1.5 mm pad, 3 mm² | Plate and 3 × 2 mm pad, 6 mm² | The two pads, separated by 1 mm |
+| `three_body_stack.step` | Plate and 4 × 3 mm middle block, 12 mm² | Middle block and 2 × 1.5 mm cap, 3 mm² | The plate and cap, separated by 1 mm |
+
+The partial-face regression measures both interfaces from saved Hex8 node IDs,
+including each contact perimeter. It also moves the last STEP occurrence to
+test a gap and a penetration while the other contact stays in place.
