@@ -64,7 +64,7 @@ struct OcctBoxFaceContactOutcome {
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
 // corners and complete native expected-box Common volume. Material overlap,
-// edge and point contacts are refused. A strictly contained rectangular face
+// edge and point contacts are refused. A contained rectangular face (including flush edges)
 // requires allowContainedFace. Native operations use deep
 // copies. The caller must still pair every contact triangle exactly, uniquely
 // and with opposite winding, and compare its summed area with nativeSkinArea.

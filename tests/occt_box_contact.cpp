@@ -52,7 +52,8 @@ geo::NativeCadImportOutcome pair(Vec3 at, const TopoDS_Shape& first = BRepPrimAP
     builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(at.x,at.y,at.z),1,1,1).Shape());
     return geo::detail::OcctModelAccess::fromShape(compound);
 }
-geo::NativeCadImportOutcome containedPair(int normal, bool padFirst, bool below) {
+geo::NativeCadImportOutcome containedPair(int normal, bool padFirst, bool below,
+                                          double padX = -1., double padY = -1.) {
     // Rotate the box dimensions exactly into each Cartesian orientation.
     auto box = [normal](std::array<double,3> corner, std::array<double,3> span) {
         const int a = (2 - normal + 3) % 3;
@@ -60,7 +61,7 @@ geo::NativeCadImportOutcome containedPair(int normal, bool padFirst, bool below)
                                   span[a], span[(a+1)%3], span[(a+2)%3]).Shape();
     };
     const auto plate = box({-3.,-2.,0.}, {6.,4.,1.});
-    const auto pad = box({-1.,-1.,below ? -1. : 1.}, {2.,1.,1.});
+    const auto pad = box({padX,padY,below ? -1. : 1.}, {2.,1.,1.});
     TopoDS_Compound compound;
     BRep_Builder builder;
     builder.MakeCompound(compound);
@@ -179,7 +180,8 @@ int main() {
         for (int normal = 0; normal < 3; ++normal) {
             for (bool below : {false, true}) {
                 for (bool padFirst : {false, true}) {
-                    auto assembly = containedPair(normal, padFirst, below);
+                  for (const auto [x,y] : {std::pair{-1.,-1.}, std::pair{-3.,-1.}, std::pair{1.,1.}}) {
+                    auto assembly = containedPair(normal, padFirst, below, x, y);
                     const auto originalShape = snapshot(*assembly.model);
                     mesh::Mesh output;
                     const auto mesh = geo::meshNativeCad(*assembly.model, imprinted, output);
@@ -187,7 +189,8 @@ int main() {
                             std::abs(mesh.hex->interfaceArea - 2) < 1e-12 &&
                             std::abs(mesh.quality.totalVolume - 26) < 1e-10 &&
                             snapshot(*assembly.model) == originalShape,
-                            "all face normals and both STEP body orders produce an audited shared patch");
+                            "contained, edge and corner pads share an audited patch in every orientation and order");
+                  }
                 }
             }
         }

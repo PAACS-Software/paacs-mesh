@@ -273,8 +273,8 @@ OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allo
         need(span > 0, Reason::PartialFaceContact);
         area *= span;
         full &= loA == loB && hiA == hiB;
-        firstContains &= loA < loB && hiA > hiB;
-        secondContains &= loB < loA && hiB > hiA;
+        firstContains &= loA <= loB && hiA >= hiB;
+        secondContains &= loB <= loA && hiB >= hiA;
     }
     need(patch.normalAxis >= 0 && std::isfinite(area) && area > 0, Reason::PartialFaceContact);
     if (!full) {
