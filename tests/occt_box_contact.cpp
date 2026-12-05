@@ -5,6 +5,7 @@
 
 #include "OcctBoxContact.hpp"
 #include "OcctModelInternal.hpp"
+#include "OcctPadContact.hpp"
 #include "paacs/algo/GeometryMesher.hpp"
 #include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/sdk/MeshArchive.hpp"
@@ -14,6 +15,7 @@
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Trsf.hxx>
 #include <algorithm>
 #include <iostream>
@@ -69,6 +71,33 @@ geo::NativeCadImportOutcome padPair(int normal, bool padFirst, bool below,
     builder.Add(compound, padFirst ? plate : pad);
     return geo::detail::OcctModelAccess::fromShape(compound);
 }
+void checkTurnedCapDirections() {
+    const auto plate = BRepPrimAPI_MakeBox(6., 4., 1.).Shape();
+    for (double tilt : {0., 1e-12}) {
+        const gp_Dir normal(0., -std::sin(tilt), std::cos(tilt));
+        const gp_Dir x(.8, .6*std::cos(tilt), .6*std::sin(tilt));
+        const auto pad = BRepPrimAPI_MakeBox(gp_Ax2(gp_Pnt(2., 1., 1.), normal, x), 2., 1., 1.).Shape();
+        TopoDS_Compound assembly;
+        BRep_Builder builder;
+        builder.MakeCompound(assembly);
+        builder.Add(assembly, plate);
+        builder.Add(assembly, pad);
+        const auto imported = geo::detail::OcctModelAccess::fromShape(assembly);
+        require(imported.imported(), "turned pad CAD import");
+        for (int first : {1, 2}) {
+            const auto outcome = geo::detail::admitOcctPadContact(*imported.model, first, 3-first, {});
+            const auto& contact = outcome.contact;
+            require(contact.sourceImmutabilityVerified, "turned-pad certificate preserves source");
+            if (tilt == 0.) {
+                require(contact.admitted && std::abs(contact.nativeSkinArea-2.) < 1e-11,
+                        "parallel turned cap admits in either body order");
+            } else {
+                require(!contact.admitted && contact.reason == geo::detail::OcctBoxContactReason::UnsupportedBody,
+                        "a tilted cap cannot bond in either body order");
+            }
+        }
+    }
+}
 struct View final : geo::Model {
     const geo::OcctModel& model; const geo::GSolid* body;
     std::vector<const geo::GFace*> fs; std::vector<const geo::GEdge*> es; std::vector<const geo::GVertex*> vs;
@@ -107,6 +136,7 @@ mesh::Mesh coarse(const geo::OcctModel& model, int tag, double h = 5) {
 int main() {
     try {
         using namespace geo::detail;
+        checkTurnedCapDirections();
         auto full = pair({1,0,0});
         require(full.imported(), "full face native import");
         const auto sourceBefore = snapshot(*full.model);

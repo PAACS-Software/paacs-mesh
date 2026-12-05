@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "OcctBoxContact.hpp"
+#include "OcctBoxContactInternal.hpp"
 #include "OcctModelInternal.hpp"
 #include "paacs/predicates/Predicates.hpp"
 #include "paacs/topo/ElementTraits.hpp"
@@ -31,21 +32,15 @@
 #include <streambuf>
 
 namespace paacs::geo::detail {
-namespace {
-using Reason = OcctBoxContactReason;
-struct Stop { Reason reason; };
+namespace boxContact {
 void need(bool value, Reason reason) { if (!value) throw Stop{reason}; }
 bool finite(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 double coord(Vec3 p, int axis) { return axis == 0 ? p.x : axis == 1 ? p.y : p.z; }
-struct Context {
-    const OcctBoxContactOptions& options;
-    std::uint64_t& work;
-    void tick(std::uint64_t count = 1) {
-        need(!options.cancellation || !options.cancellation->load(std::memory_order_relaxed), Reason::Cancelled);
-        need(count <= options.maximumWork - work, Reason::BudgetExceeded);
-        work += count;
-    }
-};
+void Context::tick(std::uint64_t count) {
+    need(!options.cancellation || !options.cancellation->load(std::memory_order_relaxed), Reason::Cancelled);
+    need(count <= options.maximumWork - work, Reason::BudgetExceeded);
+    work += count;
+}
 class Progress final : public Message_ProgressIndicator {
 public:
     explicit Progress(const std::atomic<bool>* flag) : flag_(flag) {}
@@ -161,10 +156,9 @@ bool exactCartesianCorners(const OcctModel& model, const GSolid& solid, Context&
     }
     return counts == std::array<unsigned, 3>{2,2,2};
 }
-OcctBoxAssemblyFrame assemblyFrame(const OcctModel& model, Context& context) {
+OcctBoxAssemblyFrame assemblyFrame(const OcctModel& model, const std::vector<const GSolid*>& solids, Context& context) {
     OcctBoxAssemblyFrame result;
     auto& frame = result.frame;
-    const auto solids = model.solids();
     need(!solids.empty(), Reason::InvalidRequest);
     const auto faces = solids.front()->boundaryFaceTags();
     need(faces.size() == 6, Reason::UnsupportedBody);
@@ -414,6 +408,16 @@ OcctBoxGridSource gridSource(const OcctModel& model, const Box& box, Context& co
         block.boundaryClassifications[i] = {2, box.sideTags[sides[i]]};
     return source;
 }
+OcctBoxGridSource certifyIndependentBox(const OcctModel& model, int tag, Context& context) {
+    const auto* solid = model.solid(tag);
+    need(solid != nullptr, Reason::InvalidRequest);
+    auto frame = assemblyFrame(model, {solid}, context);
+    auto options = context.options;
+    options.assemblyFrame = &frame;
+    Context local{options, context.work};
+    return gridSource(model, certify(model, tag, local), local);
+}
+
 NativeCadBoxInterface measureBoxes(const Box& first, const Box& second) {
     NativeCadBoxInterface result{{first.tag, second.tag}};
     std::array<double, 3> distances{};
@@ -472,7 +476,8 @@ bool unchanged(const OcctModel& model, const std::string& before, const OcctBoxC
     try { return snapshot(model, options.maximumSnapshotBytes) == before; }
     catch (...) { return false; }
 }
-} // namespace
+} // namespace boxContact
+using namespace boxContact;
 
 OcctBoxAssemblyFrameOutcome prepareOcctBoxAssemblyFrame(const OcctModel& model,
     const OcctBoxContactOptions& options) noexcept {
@@ -480,7 +485,7 @@ OcctBoxAssemblyFrameOutcome prepareOcctBoxAssemblyFrame(const OcctModel& model,
     Context context{options, result.workUsed};
     try {
         validate(options, context);
-        result.assembly = assemblyFrame(model, context);
+        result.assembly = assemblyFrame(model, model.solids(), context);
         result.reason = Reason::None;
     } catch (const Stop& stopped) { result.reason = stopped.reason; }
     catch (const Standard_OutOfMemory&) { result.reason = Reason::AllocationFailed; }
