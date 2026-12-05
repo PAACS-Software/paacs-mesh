@@ -493,6 +493,10 @@ std::vector<detail::OcctBoxFaceContactOutcome> prepareMappedContacts(
     const OcctModel& model, const std::vector<const GSolid*>& solids,
     detail::OcctBoxCertificateSession* certificates, NativeCadHexReport& report, Work& work) {
     std::vector<detail::OcctBoxFaceContactOutcome> contacts;
+    const auto prepared = detail::prepareOcctBoxAssemblyFrame(model, boxContactOptions(work.o, work, certificates));
+    work.tick(prepared.workUsed);
+    checkBoxContactFailure(prepared.reason);
+    need(prepared.reason == detail::OcctBoxContactReason::None, NativeCadMeshReason::UnresolvedBodyInterface);
     const auto memory = work.o.maximumPrimitiveWorkingBytes;
     need(solids.size() <= memory / sizeof(std::size_t), NativeCadMeshReason::BudgetExceeded);
     std::vector<std::size_t> parent(solids.size());
@@ -512,7 +516,8 @@ std::vector<detail::OcctBoxFaceContactOutcome> prepareMappedContacts(
             work.tick();
             auto options = boxContactOptions(work.o, work, certificates);
             options.allowPartialFace = true;
-            options.requireGridSources = solids.size() > 2;
+            options.assemblyFrame = &prepared.assembly;
+            options.requireGridSources = solids.size() > 2 || !prepared.assembly.frame.identity;
             auto contact = detail::admitOcctBoxFaceContact(model, solids[j]->tag(), solids[i]->tag(), options);
             work.tick(contact.workUsed);
             checkBoxContactFailure(contact.reason);
@@ -609,9 +614,11 @@ NativeCadHexInterface matchMappedHexPatch(const mesh::Mesh& mesh, const std::vec
     const auto onPatch = [&](const QuadKey& quad) {
         if (!patch.needsImprint()) return true;
         return std::all_of(quad.begin(), quad.end(), [&](const PointKey& p) {
-            return p[0] >= patch.lower.x && p[0] <= patch.upper.x &&
-                   p[1] >= patch.lower.y && p[1] <= patch.upper.y &&
-                   p[2] >= patch.lower.z && p[2] <= patch.upper.z;
+            const auto local = patch.frame.toLocal({p[0], p[1], p[2]});
+            const auto& error = patch.frame.containmentRoundoff;
+            return local.x >= patch.lower.x - error[0] && local.x <= patch.upper.x + error[0] &&
+                   local.y >= patch.lower.y - error[1] && local.y <= patch.upper.y + error[1] &&
+                   local.z >= patch.lower.z - error[2] && local.z <= patch.upper.z + error[2];
         });
     };
     // Keep the contained pad as the tie-breaker for equal CAD dimensions.
@@ -777,17 +784,25 @@ MappedContactCuts mappedContactCuts(const std::vector<detail::OcctBoxFaceContact
     return cuts;
 }
 
+std::uint32_t boxDivisions(double span, double target, double frameRoundoff) {
+    const double ratio = span / target, nearest = std::round(ratio);
+    // Reprojecting CAD corners can put a segment just above an exact multiple
+    // of the target. Preserve its integer count under a rigid rotation.
+    const double count = frameRoundoff > 0 && nearest >= 1 &&
+        std::abs(span - nearest * target) <= frameRoundoff ? nearest : std::ceil(ratio);
+    need(count >= 1 && count <= 1'000'000, NativeCadMeshReason::BudgetExceeded);
+    return static_cast<std::uint32_t>(count);
+}
+
 std::vector<double> imprintedAxis(double lo, double hi, const std::vector<double>& cuts,
-                                  double target, std::uint64_t maxPoints, Work& work) {
+                                  double target, double frameRoundoff, std::uint64_t maxPoints, Work& work) {
     const auto first = std::upper_bound(cuts.begin(), cuts.end(), lo);
     const auto end = std::lower_bound(first, cuts.end(), hi);
     const auto intervals = [&](auto visit) {
         double start = lo;
         for (auto cut = first; ; ++cut) {
             const double stop = cut == end ? hi : *cut;
-            const double n = std::ceil((stop - start) / target);
-            need(n >= 1 && n <= 1'000'000, NativeCadMeshReason::BudgetExceeded);
-            visit(start, stop, static_cast<std::uint32_t>(n));
+            visit(start, stop, boxDivisions(stop - start, target, frameRoundoff));
             if (cut == end) break;
             start = stop;
         }
@@ -811,8 +826,73 @@ std::vector<double> imprintedAxis(double lo, double hi, const std::vector<double
     return axis;
 }
 
+struct BoxMapping {
+    // Signed frame-axis numbers for the mapped control's U, V and W.
+    std::array<int, 3> directions;
+    int sourceFace, targetFace;
+};
+
+BoxMapping boxMapping(const detail::OcctBoxGridSource& source, const OcctModel& model) {
+    // GeometryMesher selects the lowest-tag source face on a certified box,
+    // follows its original CAD wire, and takes W toward the opposite face.
+    const auto& sides = source.block.boundaryClassifications;
+    const auto selected = std::min_element(sides.begin(), sides.end(), [](auto a, auto b) { return a.tag < b.tag; });
+    const auto loops = model.face(selected->tag)->boundaryLoops();
+    need(loops.size() == 1 && loops[0].size() == 4, NativeCadMeshReason::InternalError);
+    const auto& edges = loops.front();
+    const auto* first = model.edge(edges[0]);
+    const auto* next = model.edge(edges[1]);
+    const auto* last = model.edge(edges[3]);
+    const int end = first->endVertexTag();
+    const bool forward = end == next->startVertexTag() || end == next->endVertexTag();
+    const int p0 = forward ? first->startVertexTag() : end;
+    const int p1 = forward ? end : first->startVertexTag();
+    const int p3 = p0 == last->startVertexTag() ? last->endVertexTag() : last->startVertexTag();
+    const auto& hex = topo::traits(topo::ElementType::Hex8);
+    const auto corner = [&](int tag) {
+        for (unsigned i = 0; i < hex.cornerCount; ++i) {
+            if (source.block.vertexClassifications[i].tag == tag) {
+                const auto p = hex.refCoords[i];
+                return Vec3{p.x, p.y, p.z};
+            }
+        }
+        throw Stop{NativeCadMeshReason::InternalError};
+    };
+    auto u = corner(p1) - corner(p0), v = corner(p3) - corner(p0);
+    constexpr std::array<int,6> signedW{3,-3,2,-1,-2,1}; // -Z,+Z,-Y,+X,+Y,-X faces
+    constexpr std::array<int,6> opposite{1,0,4,5,2,3};
+    const auto side = static_cast<std::size_t>(selected - sides.begin());
+    const int w = signedW[side];
+    if (coord(u.cross(v), std::abs(w)-1) * w < 0) std::swap(u, v);
+    const auto signedAxis = [](Vec3 d) {
+        for (int i = 0; i < 3; ++i)
+            if (coord(d, i) != 0) return coord(d, i) > 0 ? i+1 : -i-1;
+        throw Stop{NativeCadMeshReason::InternalError};
+    };
+    return {{signedAxis(u), signedAxis(v), w}, selected->tag, sides[opposite[side]].tag};
+}
+
+std::vector<double> mappedBoxAxis(double lo, double hi, double frameRoundoff, unsigned logical,
+                                  bool reversed, std::uint64_t maxPoints, Work& work) {
+    const auto& controls = *work.o.hex;
+    auto count = controls.divisions[logical];
+    if (!count) count = boxDivisions(hi - lo, work.o.geometry.targetSize, frameRoundoff);
+    if (logical == 2 && count == 1)
+        need(controls.endToStartRatios[logical] == 1, NativeCadMeshReason::UnsupportedControl);
+    need(static_cast<std::uint64_t>(count) + 1 <= maxPoints, NativeCadMeshReason::BudgetExceeded);
+    work.tick(static_cast<std::uint64_t>(count) + 1);
+    double ratio = controls.endToStartRatios[logical];
+    if (reversed) ratio = 1. / ratio;
+    auto distribution = algo::buildStructuredAxisDistribution(count,
+        {algo::StructuredAxisGrowthMode::EndToStartCellWidthRatio, ratio, controls.maximumAdjacentRatio});
+    need(distribution.reason != algo::StructuredGrowthReason::AllocationFailed, NativeCadMeshReason::AllocationFailed);
+    need(distribution.valid, NativeCadMeshReason::UnsupportedControl);
+    for (auto& station : distribution.boundaries) station = std::lerp(lo, hi, station);
+    return std::move(distribution.boundaries);
+}
+
 std::array<std::uint32_t, 3> meshImprintedBox(const detail::OcctBoxGridSource& source,
-                                              const MappedContactCuts& cuts,
+                                              const MappedContactCuts& cuts, const std::optional<BoxMapping>& mapping,
                                               mesh::Mesh& body, Work& work) {
     const auto& limits = work.o.geometry;
     const auto cutBytes = (cuts[0].capacity() + cuts[1].capacity() + cuts[2].capacity()) * sizeof(double);
@@ -820,9 +900,15 @@ std::array<std::uint32_t, 3> meshImprintedBox(const detail::OcctBoxGridSource& s
     const auto memory = work.o.maximumPrimitiveWorkingBytes - cutBytes;
     const auto pointLimit = std::min({limits.maximumNodes, limits.maximumMeshingWork, memory / (3 * sizeof(double))});
     std::array<std::vector<double>, 3> axes;
-    for (int axis = 0; axis < 3; ++axis)
-        axes[axis] = imprintedAxis(coord(source.lower, axis), coord(source.upper, axis),
-                                  cuts[axis], limits.targetSize, pointLimit, work);
+    std::array<std::uint32_t, 3> divisions{};
+    for (int logical = 0; logical < 3; ++logical) {
+        const int direction = mapping ? mapping->directions[logical] : logical + 1;
+        const int axis = std::abs(direction) - 1;
+        const auto lo = coord(source.lower, axis), hi = coord(source.upper, axis);
+        axes[axis] = mapping ? mappedBoxAxis(lo, hi, source.frame.roundoff, logical, direction < 0, pointLimit, work) :
+            imprintedAxis(lo, hi, cuts[axis], limits.targetSize, source.frame.roundoff, pointLimit, work);
+        divisions[logical] = static_cast<std::uint32_t>(axes[axis].size() - 1);
+    }
     const std::uint64_t nx = axes[0].size()-1, ny = axes[1].size()-1, nz = axes[2].size()-1;
     // Each axis is capped at one million cells before these products.
     const auto nodes = (nx+1)*(ny+1)*(nz+1), hexes = nx*ny*nz;
@@ -843,7 +929,7 @@ std::array<std::uint32_t, 3> meshImprintedBox(const detail::OcctBoxGridSource& s
         work.tick();
         for (std::uint32_t j = 0; j <= ny; ++j)
             for (std::uint32_t i = 0; i <= nx; ++i)
-                body.addNode({axes[0][i], axes[1][j], axes[2][k]},
+                body.addNode(source.frame.toWorld({axes[0][i], axes[1][j], axes[2][k]}),
                              algo::structuredBlockNodeClassification(grid, i, j, k));
     }
     const auto& hex = topo::traits(topo::ElementType::Hex8);
@@ -868,7 +954,7 @@ std::array<std::uint32_t, 3> meshImprintedBox(const detail::OcctBoxGridSource& s
             }
         }
     }
-    return {grid.cellsU, grid.cellsV, grid.cellsW};
+    return divisions;
 }
 
 int faceRole(const Recognition& r,int tag) {
@@ -2311,12 +2397,14 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         std::vector<detail::OcctBoxFaceContactOutcome> mappedContacts;
         std::map<int, const detail::OcctBoxGridSource*> imprintedBodies;
         std::array<std::vector<double>, 3> cuts;
+        bool rotatedWholeFaces = false;
         if (mappedAssembly) {
             mappedContacts = prepareMappedContacts(model, solids, cachedBoxCertificates, *out.hex, work);
             const bool imprint = std::any_of(mappedContacts.begin(), mappedContacts.end(),
                 [](const auto& contact) { return contact.footprint.needsImprint(); });
-            if (imprint) {
-                cuts = mappedContactCuts(mappedContacts, work);
+            rotatedWholeFaces = !imprint && !mappedContacts.front().footprint.frame.identity;
+            if (imprint || rotatedWholeFaces) {
+                if (imprint) cuts = mappedContactCuts(mappedContacts, work);
                 for (const auto& contact : mappedContacts) {
                     imprintedBodies.try_emplace(contact.firstBodyTag, &contact.gridSources[0]);
                     imprintedBodies.try_emplace(contact.secondBodyTag, &contact.gridSources[1]);
@@ -2398,7 +2486,13 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             }
             if (const auto source = imprintedBodies.find(solid->tag()); source != imprintedBodies.end()) {
                 PhaseTimer generating(out.generationSeconds);
-                const auto divisions = meshImprintedBox(*source->second, cuts, body, work);
+                std::optional<BoxMapping> mapping;
+                if (rotatedWholeFaces) {
+                    mapping = boxMapping(*source->second, model);
+                    report.startFaceTag = mapping->sourceFace;
+                    report.endFaceTag = mapping->targetFace;
+                }
+                const auto divisions = meshImprintedBox(*source->second, cuts, mapping, body, work);
                 if (out.bodies.size() == 1) out.hex->actualDivisions = divisions;
                 else for (unsigned axis = 0; axis < 3; ++axis)
                     if (divisions[axis] != out.hex->actualDivisions[axis]) out.hex->actualDivisions[axis] = 0;
@@ -2406,7 +2500,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 need(!quality.allocationFailed, NativeCadMeshReason::AllocationFailed);
                 need(quality.valid, NativeCadMeshReason::MeshingFailed);
                 report.meshVolume = quality.totalVolume;
-                report.route = "mapped_hex_imprinted";
+                report.route = rotatedWholeFaces ? "mapped_hex" : "mapped_hex_imprinted";
                 nativeSurface = true;
             }
             if(nativeSurface) {

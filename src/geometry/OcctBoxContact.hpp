@@ -33,6 +33,30 @@ private:
     std::unique_ptr<Impl> impl_;
     friend struct OcctBoxCertificateAccess;
 };
+// All accepted boxes use one right-handed frame. In the identity frame
+// coordinates and comparisons retain their original exact world values.
+struct OcctBoxFrame {
+    Vec3 origin{};
+    std::array<Vec3, 3> axes{Vec3{1,0,0}, Vec3{0,1,0}, Vec3{0,0,1}};
+    bool identity = true;
+    double roundoff = 0;
+    std::array<double, 3> containmentRoundoff{}; // bounded by distinct face-plane spacing
+    Vec3 toLocal(Vec3 world) const noexcept {
+        if (identity) return world;
+        const auto delta = world - origin;
+        return {delta.dot(axes[0]), delta.dot(axes[1]), delta.dot(axes[2])};
+    }
+    Vec3 toWorld(Vec3 local) const noexcept {
+        if (identity) return local;
+        return origin + axes[0] * local.x + axes[1] * local.y + axes[2] * local.z;
+    }
+};
+struct OcctBoxAssemblyFrame {
+    // Projected native corner interval and the common plane it supports.
+    struct Plane { double lower, upper, coordinate; };
+    OcctBoxFrame frame;
+    std::array<std::vector<Plane>, 3> planes;
+};
 struct OcctBoxContactOptions {
     std::uint64_t maximumWork = 2'000'000;
     std::uint64_t maximumSnapshotBytes = 64ULL * 1024 * 1024;
@@ -41,7 +65,14 @@ struct OcctBoxContactOptions {
     OcctBoxCertificateSession* certificateSession = nullptr;
     bool allowPartialFace = false;
     bool requireGridSources = false; // include full faces in a multi-body imprint
+    const OcctBoxAssemblyFrame* assemblyFrame = nullptr;
 };
+struct OcctBoxAssemblyFrameOutcome {
+    OcctBoxAssemblyFrame assembly;
+    OcctBoxContactReason reason = OcctBoxContactReason::InternalError;
+    std::uint64_t workUsed = 0;
+};
+OcctBoxAssemblyFrameOutcome prepareOcctBoxAssemblyFrame(const OcctModel&, const OcctBoxContactOptions&) noexcept;
 // Exact intersection of the contacting rectangles. Both arrays follow the
 // body argument order. An overhang can leave part of each original face exposed.
 struct OcctBoxFootprint {
@@ -51,10 +82,12 @@ struct OcctBoxFootprint {
     bool needsImprint() const noexcept { return !wholeFaces[0] || !wholeFaces[1]; }
     std::array<int, 2> faceTags{-1, -1};
     double area = 0;
+    OcctBoxFrame frame;
 };
 struct OcctBoxGridSource {
     Vec3 lower{}, upper{};
     algo::StructuredBlockGeometry block;
+    OcctBoxFrame frame;
 };
 struct OcctBoxFaceContactOutcome {
     bool admitted = false, sourceImmutabilityVerified = false;
@@ -66,8 +99,8 @@ struct OcctBoxFaceContactOutcome {
     std::optional<NativeCadBoxInterface> measurements;
     std::array<OcctBoxGridSource, 2> gridSources; // populated for partial joins or when requested
 };
-// Certifies both actual native solids as axis-aligned boxes with exact bbox
-// corners and complete native expected-box Common volume. Material overlap,
+// Certifies both actual native solids as boxes in the selected common frame
+// with eight distinct corners and complete native expected-box Common volume. Material overlap,
 // edge and point contacts are refused. Partial rectangular contacts
 // require allowPartialFace. Native operations use deep
 // copies. The caller must still pair every contact triangle exactly, uniquely

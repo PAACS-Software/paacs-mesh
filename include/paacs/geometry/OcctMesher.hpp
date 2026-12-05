@@ -110,7 +110,7 @@ struct NativeCadHexReport {
 };
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
-    // Strict Hex8/Hex27 on an affine block, compatible axis-aligned blocks,
+    // Strict Hex8/Hex27 on an affine block, rectangular blocks sharing a Cartesian frame,
     // one straight annulus or a planar polygonal sweep. Partial rectangular
     // contacts use automatic Hex8 sizing.
     // Requires HexDominant elements and ConformingDomain assembly policy.

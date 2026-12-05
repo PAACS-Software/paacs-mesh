@@ -158,6 +158,60 @@ int main() {
         const auto joinedBytes = bytes(joined);
         require(snapshot(*full.model) == sourceBefore, "mapped join modified source CAD");
 
+        // A CAD assembly can store a rigid location on the compound as well
+        // as transformed coordinates in its individual STEP faces.
+        auto checkPlacement = [&](gp_Dir axis, double angle) {
+            gp_Trsf placement;
+            placement.SetRotation(gp_Ax1(gp_Pnt(-3, 2, 7), axis), angle);
+            const auto located = geo::detail::OcctModelAccess::fromShape(
+                BRepBuilderAPI_Transform(geo::detail::OcctModelAccess::shape(*full.model), placement, false).Shape());
+            require(located.imported(), "located two-box assembly imports");
+            const auto locatedBefore = snapshot(*located.model);
+            auto rotatedOptions = mapped;
+            for (bool quadratic : {false, true}) {
+                rotatedOptions.hex->quadratic = quadratic;
+                mesh::Mesh output;
+                const auto rotated = geo::meshNativeCad(*located.model, rotatedOptions, output);
+                require(rotated.published, geo::nativeCadMeshReasonName(rotated.reason));
+                require(rotated.audit.valid && rotated.hex && rotated.hex->interfaceQuads == 4 &&
+                        rotated.hex->interfaceCornerNodes == 9 && std::abs(rotated.hex->interfaceArea - 1.) < 1e-11 &&
+                        std::abs(rotated.quality.minimumQuality - mappedPair.quality.minimumQuality) < 1e-11 &&
+                        output.nodeCount() == (quadratic ? 225 : 45) &&
+                        output.countCells(quadratic ? mesh::CellType::Hex27 : mesh::CellType::Hex8) == 16 &&
+                        snapshot(*located.model) == locatedBefore,
+                        "a rigid occurrence placement preserves the full-face grid, quality and source");
+            }
+            rotatedOptions.hex->quadratic = false;
+            rotatedOptions.hex->divisions = {2, 3, 4};
+            rotatedOptions.hex->endToStartRatios = {1., 1.2, 1.3};
+            mesh::Mesh reference, transformed;
+            require(geo::meshNativeCad(*full.model, rotatedOptions, reference).published &&
+                    geo::meshNativeCad(*located.model, rotatedOptions, transformed).published &&
+                    transformed.nodeCount() == reference.nodeCount(), "located graded full-face mesh");
+            for (Index i = 0; i < reference.nodeCount(); ++i) {
+                const Vec3 p = reference.node(i);
+                const auto expected = gp_Pnt(p.x, p.y, p.z).Transformed(placement);
+                const Vec3 world{expected.X(), expected.Y(), expected.Z()};
+                unsigned matches = 0;
+                for (Index j = 0; j < transformed.nodeCount(); ++j)
+                    matches += (transformed.node(j) - world).norm() < 1e-11;
+                require(matches == 1, "rotation preserves the physical direction and spacing of graded axes");
+            }
+            rotatedOptions.geometry.targetSize = 2.;
+            rotatedOptions.hex->endToStartRatios = {1., 1., 1.2};
+            for (std::uint32_t layers : {0U, 1U}) {
+                rotatedOptions.hex->divisions = {2, 2, layers};
+                for (const auto* model : {full.model.get(), located.model.get()}) {
+                    const auto refused = geo::meshNativeCad(*model, rotatedOptions, joined);
+                    require(!refused.published && refused.reason == geo::NativeCadMeshReason::UnsupportedControl &&
+                            refused.destinationUnchanged && bytes(joined) == joinedBytes,
+                            "one layer cannot realize a W grading ratio in either placement");
+                }
+            }
+        };
+        checkPlacement(gp_Dir(2, -4, 1), 1.83);
+        checkPlacement(gp_Dir(0, 0, 1), std::acos(-1.) / 2);
+
         auto pad = pair({1,1,1}, BRepPrimAPI_MakeBox(4,3,1).Shape());
         auto footprintOptions = options;
         footprintOptions.allowPartialFace = true;
