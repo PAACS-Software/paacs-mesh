@@ -398,7 +398,7 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         result.footprint = contactFootprint(first, second, options.allowPartialFace);
         if (!result.footprint.needsImprint())
             result.expectedFullFaceArea = result.footprint.area;
-        else
+        if (result.footprint.needsImprint() || options.requireGridSources)
             result.gridSources = {gridSource(model, first, context), gridSource(model, second, context)};
         const auto nativeSkin = common(skin(first.native, context), skin(second.native, context), context);
         need(has(nativeSkin, TopAbs_FACE), Reason::PartialFaceContact);

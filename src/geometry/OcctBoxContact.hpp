@@ -40,6 +40,7 @@ struct OcctBoxContactOptions {
     const std::atomic<bool>* cancellation = nullptr;
     OcctBoxCertificateSession* certificateSession = nullptr;
     bool allowPartialFace = false;
+    bool requireGridSources = false; // include full faces in a multi-body imprint
 };
 // Exact intersection of the contacting rectangles. Both arrays follow the
 // body argument order. An overhang can leave part of each original face exposed.
@@ -63,7 +64,7 @@ struct OcctBoxFaceContactOutcome {
     double nativeSkinArea = 0, expectedFullFaceArea = 0;
     OcctBoxFootprint footprint;
     std::optional<NativeCadBoxInterface> measurements;
-    std::array<OcctBoxGridSource, 2> gridSources; // populated for a partial face join
+    std::array<OcctBoxGridSource, 2> gridSources; // populated for partial joins or when requested
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
 // corners and complete native expected-box Common volume. Material overlap,

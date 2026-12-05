@@ -881,9 +881,20 @@ struct MeshResult {
             }
             if (h.interfaceQuads) {
                 hex["interface_corner_nodes"] = h.interfaceCornerNodes;
-                hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
                 hex["interface_area"] = h.interfaceArea;
             }
+            if (h.interfaces.size() == 1) hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+            py::list interfaces;
+            for (const auto& contact : h.interfaces) {
+                py::dict row;
+                row["body_tags"] = py::cast(contact.bodyTags);
+                row["face_tags"] = py::cast(contact.faceTags);
+                row["shared_quads"] = contact.sharedQuads;
+                row["shared_nodes"] = contact.sharedNodes;
+                row["area"] = contact.area;
+                interfaces.append(std::move(row));
+            }
+            hex["interfaces"] = std::move(interfaces);
             hex["curved"] = h.curved;
             if (h.elevation) {
                 const auto& elevation = *h.elevation;

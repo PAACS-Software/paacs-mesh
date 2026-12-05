@@ -676,8 +676,18 @@ int runNativeCadCli(int argc,char** argv) {
             }
             if (h.interfaceQuads) std::cout << ",\"interface_area\":" << JsonFinite{h.interfaceArea}
                                             << ",\"interface_corner_nodes\":" << h.interfaceCornerNodes;
-            if (h.interfaceQuads)
+            if (h.interfaces.size() == 1)
                 std::cout << ",\"interface_face_tags\":[" << h.interfaceFaceTags[0] << ',' << h.interfaceFaceTags[1] << ']';
+            std::cout << ",\"interfaces\":[";
+            for (std::size_t i = 0; i < h.interfaces.size(); ++i) {
+                const auto& contact = h.interfaces[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"body_tags\":[" << contact.bodyTags[0] << ',' << contact.bodyTags[1]
+                          << "],\"face_tags\":[" << contact.faceTags[0] << ',' << contact.faceTags[1]
+                          << "],\"shared_quads\":" << contact.sharedQuads
+                          << ",\"shared_nodes\":" << contact.sharedNodes << ",\"area\":" << JsonFinite{contact.area} << '}';
+            }
+            std::cout << ']';
             if (h.elevation)
                 std::cout << ",\"quadratic_reason\":\"" << algo::hex27ReasonName(h.elevation->reason)
                           << "\",\"certified_cells\":" << h.elevation->certifiedCells
