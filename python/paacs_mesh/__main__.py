@@ -267,6 +267,8 @@ def _command_parser(command):
             parser.description = "Recheck the topology and whole-element Jacobians of a saved volume mesh."
             parser.add_argument("--require-boundary", action="store_true",
                                 help="require explicit faces for the entire exterior")
+            parser.add_argument("--interfaces", action="store_true",
+                                help="measure shared faces between tagged bodies in linear meshes")
             parser.add_argument("--max-temporary-bytes", type=_resource_cap, default=512 << 20)
         else:
             parser.description = "Compare a PAACS VTK, MSH, MDPA or VOL export to its native archive."
@@ -483,6 +485,7 @@ def _advanced(command, argv):
         if command in ("audit", "verify-export"):
             if command == "audit":
                 report = audit_archive(args.archive, require_boundary=args.require_boundary,
+                                       interfaces=args.interfaces,
                                        max_bytes=args.max_bytes, max_temporary_bytes=args.max_temporary_bytes)
                 accepted = report["valid"]
             else:

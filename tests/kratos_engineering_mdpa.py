@@ -75,6 +75,30 @@ def check_import(path, volume, kinds, relative_tolerance=1e-8):
     return cells
 
 
+def check_pad_contact(cli, fixture, path):
+    subprocess.run([str(cli), str(fixture), ".7", str(path), "--native-cad", "--family", "hex",
+                    "--method", "mapped", "--output-format", "mdpa"], check=True, timeout=90,
+                   stdout=subprocess.DEVNULL)
+    model = KM.Model()
+    part = model.CreateModelPart("PadOnPlate")
+    KM.ModelPartIO(str(path.with_suffix("")), KM.IO.READ | KM.IO.SKIP_TIMER).ReadModelPart(part)
+    attached = []
+    element_ids = []
+    for group, volume in (("CAD_BODY_1", 24.), ("CAD_BODY_2", 2.)):
+        body = part.GetSubModelPart(group)
+        attached.append({node.Id for element in body.Elements for node in element.GetGeometry()})
+        element_ids.append({element.Id for element in body.Elements})
+        assert math.isclose(math.fsum(e.GetGeometry().DomainSize() for e in body.Elements), volume)
+    shared = attached[0] & attached[1]
+    assert element_ids[0].isdisjoint(element_ids[1]) and len(shared) == 12
+    assert all(part.GetNode(i).Z == 1. and 2. <= part.GetNode(i).X <= 4.
+               and 1. <= part.GetNode(i).Y <= 2. for i in shared)
+    assert all(not {n.Id for n in c.GetGeometry()} <= shared for c in part.Conditions)
+    exposed = part.GetSubModelPart("CAD_FACE_6")
+    assert math.isclose(math.fsum(c.GetGeometry().DomainSize() for c in exposed.Conditions), 22.)
+    print("contact_pad: two body groups share 12 nodes, 22 mm^2 of exposed plate", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -89,6 +113,7 @@ def main():
                            check=True, timeout=90, stdout=subprocess.DEVNULL)
             cells = check_import(path, volume, kinds)
             print(f"{name} {dict(cells)}: {volume} mm^3", flush=True)
+        check_pad_contact(args.cli.resolve(), fixtures / "contact_pad.step", Path(directory) / "pad.mdpa")
         bracket = Path(directory) / "feature_bracket.mdpa"
         subprocess.run([str(args.cli.resolve()), str(fixtures / "rotated_sizing_bracket.step"), ".9",
                         str(bracket), "--native-cad", "--resource-policy", "normal",

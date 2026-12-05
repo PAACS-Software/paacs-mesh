@@ -24,6 +24,7 @@ template <class NodeId> struct FaceUse {
     std::int8_t orientation;
 };
 template <class NodeId> struct MeasuredFaceUse : FaceUse<NodeId> { double volume; };
+template <class Face> struct OwnedFaceUse : Face { int owner; };
 static_assert(sizeof(FaceUse<std::uint32_t>) == 16);
 static_assert(sizeof(FaceUse<std::uint64_t>) <= 32);
 struct Cancelled {};
@@ -88,10 +89,45 @@ void group(LinearVolumeAudit &out, std::uint64_t volumes, std::uint64_t boundari
     } else if (boundaries)
         ++out.unexpectedBoundary;
 }
-template <class NodeId, bool Measure = false>
+struct InterfaceCorner {
+    std::array<int, 2> bodies;
+    Index node;
+    double area;
+    bool first, opposite;
+};
+struct InterfaceBudget {};
+// The first corner contributes the face area. All corners contribute their
+// node ID so adjacent faces and junctions are counted once per body pair.
+void summarizeInterfaces(std::vector<InterfaceCorner>& corners, LinearVolumeAudit& out,
+                         std::uint64_t bytes, const LinearVolumeAuditLimits& limits) {
+    std::sort(corners.begin(), corners.end(), [](const auto& a, const auto& b) {
+        return a.bodies != b.bodies ? a.bodies < b.bodies : a.node < b.node;
+    });
+    std::size_t pairs = 0;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        if ((i & 16383) == 0) poll(limits);
+        if (!i || corners[i].bodies != corners[i-1].bodies) ++pairs;
+    }
+    if (pairs > bytes / sizeof(BodyInterfaceSummary)) throw InterfaceBudget{};
+    out.bodyInterfaces.reserve(pairs);
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        if ((i & 16383) == 0) poll(limits);
+        const auto& corner = corners[i];
+        const bool newPair = !i || corner.bodies != corners[i-1].bodies;
+        if (newPair) out.bodyInterfaces.push_back({corner.bodies});
+        auto& row = out.bodyInterfaces.back();
+        row.sharedNodes += newPair || corner.node != corners[i-1].node;
+        row.sharedFaces += corner.first;
+        row.oppositeFaces += corner.first && corner.opposite;
+        row.area += corner.area;
+    }
+    out.temporaryBytes += pairs * sizeof(BodyInterfaceSummary);
+}
+template <class NodeId, bool Measure = false, bool Interfaces = false>
 bool bucketAudit(const Mesh &value, const LinearVolumeAuditLimits &limits, std::uint64_t total,
                  LinearVolumeAudit &out) {
-    using Face = std::conditional_t<Measure, MeasuredFaceUse<NodeId>, FaceUse<NodeId>>;
+    using Base = std::conditional_t<Measure, MeasuredFaceUse<NodeId>, FaceUse<NodeId>>;
+    using Face = std::conditional_t<Interfaces, OwnedFaceUse<Base>, Base>;
     const auto nodes = static_cast<std::uint64_t>(value.nodeCount());
     const auto maximum = std::min<std::uint64_t>(limits.maximumTemporaryBytes,
                                                  std::numeric_limits<std::size_t>::max());
@@ -128,6 +164,10 @@ bool bucketAudit(const Mesh &value, const LinearVolumeAuditLimits &limits, std::
         Face f{};
         f.n=n; f.boundary=boundary; f.orientation=static_cast<std::int8_t>(forward ? 1 : -1);
         if constexpr (Measure) f.volume=boundary ? 0 : limits.cellVolumes[static_cast<std::size_t>(cell)];
+        if constexpr (Interfaces) {
+            const auto cls = value.cell(cell).onEntity;
+            f.owner = cls.dim == 3 ? cls.tag : -1;
+        }
         f.key[0] = static_cast<NodeId>(forward ? next : prev);
         if (n == 3) {
             f.key[1] = static_cast<NodeId>(forward ? prev : next);
@@ -140,6 +180,9 @@ bool bucketAudit(const Mesh &value, const LinearVolumeAuditLimits &limits, std::
     // The scatter advanced the exclusive starts into exclusive ends. No
     // extra cursor array is needed. Empty and unused-node buckets are legal.
     std::size_t start = 0;
+    std::vector<InterfaceCorner> corners;
+    const auto extraBytes = maximum - out.temporaryBytes;
+    std::size_t peakCapacity = 0;
     for (std::size_t b = 0; b < offsets.size(); ++b) {
         if ((b & 1023U) == 0)
             poll(limits);
@@ -167,6 +210,30 @@ bool bucketAudit(const Mesh &value, const LinearVolumeAuditLimits &limits, std::
                 ++j;
             } while (j < end && faces[i].n == faces[j].n && faces[i].key == faces[j].key);
             group(out, volumes, boundaries, orientation);
+            if constexpr (Interfaces) {
+                if (volumes == 2 && boundaries == 0 && faces[i].owner >= 0 &&
+                    faces[i+1].owner >= 0 && faces[i].owner != faces[i+1].owner) {
+                    const auto& face = faces[i];
+                    const std::array<int,2> owners{std::min(face.owner, faces[i+1].owner),
+                                                    std::max(face.owner, faces[i+1].owner)};
+                    const std::array<Index,4> ids{static_cast<Index>(b), static_cast<Index>(face.key[0]),
+                        static_cast<Index>(face.key[1]), static_cast<Index>(face.key[2])};
+                    const auto a = value.node(ids[0]), c = value.node(ids[2]) - a;
+                    double area = (value.node(ids[1])-a).cross(c).norm() * .5;
+                    if (face.n == 4) area += c.cross(value.node(ids[3])-a).norm() * .5;
+                    const auto needed = corners.size() + face.n;
+                    if (needed > corners.capacity()) {
+                        const auto capacity = corners.capacity();
+                        const auto available = extraBytes / sizeof(InterfaceCorner) - capacity;
+                        if (needed > available) throw InterfaceBudget{};
+                        const auto next = std::max<std::uint64_t>(needed, std::min<std::uint64_t>(2 * capacity, available));
+                        corners.reserve(static_cast<std::size_t>(next));
+                        peakCapacity = std::max(peakCapacity, capacity + corners.capacity());
+                    }
+                    for (unsigned k=0; k<face.n; ++k)
+                        corners.push_back({owners, ids[k], k == 0 ? area : 0., k == 0, orientation == 0});
+                }
+            }
             if constexpr (Measure) if (volumes==2)
                 out.maximumAdjacentVolumeRatio=std::max(out.maximumAdjacentVolumeRatio,maximumVolume/minimumVolume);
             i = j;
@@ -174,6 +241,13 @@ bool bucketAudit(const Mesh &value, const LinearVolumeAuditLimits &limits, std::
         start = end;
     }
     poll(limits);
+    if constexpr (Interfaces) {
+        const auto active = corners.capacity() * sizeof(InterfaceCorner);
+        const auto baseline = out.temporaryBytes;
+        summarizeInterfaces(corners, out, extraBytes - active, limits);
+        out.temporaryBytes = std::max(out.temporaryBytes + active,
+                                      baseline + peakCapacity * sizeof(InterfaceCorner));
+    }
     return true;
 }
 } // namespace
@@ -241,17 +315,24 @@ LinearVolumeAudit auditLinearVolumeBoundary(const Mesh &value,
             return out;
         }
         const bool narrow=static_cast<std::uint64_t>(value.nodeCount())<=UINT32_MAX;
-        if (total && !(measure ? (narrow ? bucketAudit<std::uint32_t,true>(value,limits,total,out)
-                                         : bucketAudit<std::uint64_t,true>(value,limits,total,out))
-                              : (narrow ? bucketAudit<std::uint32_t>(value,limits,total,out)
-                                        : bucketAudit<std::uint64_t>(value,limits,total,out))))
-            return out;
+        const auto collect = [&]<class NodeId>() {
+            if (limits.collectBodyInterfaces)
+                return measure ? bucketAudit<NodeId,true,true>(value,limits,total,out)
+                               : bucketAudit<NodeId,false,true>(value,limits,total,out);
+            return measure ? bucketAudit<NodeId,true>(value,limits,total,out)
+                           : bucketAudit<NodeId>(value,limits,total,out);
+        };
+        if (total && !(narrow ? collect.template operator()<std::uint32_t>()
+                              : collect.template operator()<std::uint64_t>())) return out;
+        out.bodyInterfacesMeasured = limits.collectBodyInterfaces;
         out.faceUses = total;
         out.complete = true;
         out.volumeGrowthMeasured=measure;
         if(measure) out.maximumAdjacentSizeRatio=std::cbrt(out.maximumAdjacentVolumeRatio);
         out.valid = out.volumeCells > 0 && !out.nonmanifoldFaces && !out.inconsistentOrientation &&
                     !out.missingBoundary && !out.unexpectedBoundary && !out.duplicateBoundary;
+    } catch (const InterfaceBudget &) {
+        out.budgetExceeded = true;
     } catch (const Cancelled &) {
         out.cancelled = true;
     } catch (const std::bad_alloc &) {

@@ -547,6 +547,19 @@ py::dict volumeAuditReport(const mesh::Mesh& value, const mesh::VolumeQualificat
     families["hex27"] = audit.hex27;
     result["volume_cell_counts"] = std::move(families);
     result["topology_valid"] = audit.topologyValid;
+    if (limits.collectBodyInterfaces) {
+        py::list rows;
+        for (const auto& pair : audit.bodyInterfaces) {
+            py::dict row;
+            row["body_tags"] = py::cast(pair.bodyTags);
+            row["shared_faces"] = pair.sharedFaces;
+            row["shared_nodes"] = pair.sharedNodes;
+            row["opposite_faces"] = pair.oppositeFaces;
+            row["area"] = finiteValue(pair.area);
+            rows.append(std::move(row));
+        }
+        result["interfaces"] = audit.bodyInterfacesMeasured ? py::object(rows) : py::object(py::none());
+    }
     result["boundary_compared"] = audit.boundaryCompared;
     result["boundary_cells"] = audit.boundaryCells;
     result["interior_faces"] = audit.interiorFaces;
@@ -613,11 +626,12 @@ mesh::Mesh loadReferenceArchive(const fs::path& path, const sdk::MeshArchiveLimi
 }
 
 py::dict auditArchive(const fs::path& path, bool requireBoundary, const py::object& maximumBytes,
-                      const py::object& maximumTemporaryBytes) {
+                      const py::object& maximumTemporaryBytes, bool interfaces) {
     sdk::MeshArchiveLimits input;
     input.maxBytes = positiveInteger(maximumBytes, "max_bytes");
     mesh::VolumeQualificationLimits limits;
     limits.requireBoundary = requireBoundary;
+    limits.collectBodyInterfaces = interfaces;
     limits.maximumTemporaryBytes = positiveInteger(maximumTemporaryBytes, "max_temporary_bytes");
     return volumeAuditReport(loadReferenceArchive(path, input), limits);
 }
@@ -856,7 +870,31 @@ struct MeshResult {
             hex["target_face"] = h.targetFaceTag;
             hex["divisions"] = py::cast(h.actualDivisions);
             hex["interface_quads"] = h.interfaceQuads;
-            if (h.interfaceQuads) hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+            if (h.boxInterface) {
+                const auto& pair = *h.boxInterface;
+                py::dict contact;
+                contact["body_tags"] = py::cast(pair.bodyTags);
+                contact["relation"] = pair.relation;
+                contact["gap_mm"] = pair.gap;
+                contact["overlap_mm3"] = pair.overlapVolume;
+                hex["cad_interface"] = std::move(contact);
+            }
+            if (h.interfaceQuads) {
+                hex["interface_corner_nodes"] = h.interfaceCornerNodes;
+                hex["interface_area"] = h.interfaceArea;
+            }
+            if (h.interfaces.size() == 1) hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+            py::list interfaces;
+            for (const auto& contact : h.interfaces) {
+                py::dict row;
+                row["body_tags"] = py::cast(contact.bodyTags);
+                row["face_tags"] = py::cast(contact.faceTags);
+                row["shared_quads"] = contact.sharedQuads;
+                row["shared_nodes"] = contact.sharedNodes;
+                row["area"] = contact.area;
+                interfaces.append(std::move(row));
+            }
+            hex["interfaces"] = std::move(interfaces);
             hex["curved"] = h.curved;
             if (h.elevation) {
                 const auto& elevation = *h.elevation;
@@ -1748,7 +1786,7 @@ PYBIND11_MODULE(_native, m) {
     m.add_object("ExportError", py::reinterpret_steal<py::object>(exportError));
     m.def("audit_archive", &auditArchive, py::arg("path"), py::kw_only(),
           py::arg("require_boundary") = false, py::arg("max_bytes") = 1ULL << 30,
-          py::arg("max_temporary_bytes") = 512ULL << 20,
+          py::arg("max_temporary_bytes") = 512ULL << 20, py::arg("interfaces") = false,
           "Requalify a saved volume mesh from its coordinates and connectivity.");
     m.def("verify_export", &verifyExport, py::arg("archive"), py::arg("exchange"), py::kw_only(),
           py::arg("volume_only") = false, py::arg("max_bytes") = 1ULL << 30,
@@ -1823,12 +1861,15 @@ PYBIND11_MODULE(_native, m) {
              py::arg("element_types") = py::none(), py::arg("condition_types") = py::none())
         .def("write_vol", &MeshResult::writeVol, py::arg("path"))
         .def("_exchange_classifications", &MeshResult::exchangeClassifications)
-        .def("audit", [](const MeshResult& mesh, bool requireBoundary, const py::object& maximumTemporaryBytes) {
+        .def("audit", [](const MeshResult& mesh, bool requireBoundary, const py::object& maximumTemporaryBytes,
+                         bool interfaces) {
             mesh::VolumeQualificationLimits limits;
             limits.requireBoundary = requireBoundary;
+            limits.collectBodyInterfaces = interfaces;
             limits.maximumTemporaryBytes = positiveInteger(maximumTemporaryBytes, "max_temporary_bytes");
             return volumeAuditReport(mesh.value, limits);
-        }, py::kw_only(), py::arg("require_boundary") = false, py::arg("max_temporary_bytes") = 512ULL << 20)
+        }, py::kw_only(), py::arg("require_boundary") = false, py::arg("max_temporary_bytes") = 512ULL << 20,
+           py::arg("interfaces") = false)
         .def("verify_export", [](const MeshResult& mesh, const fs::path& path, bool volumeOnly,
                                 const py::object& maximumBytes, const MdpaTypes& elementTypes,
                                 const MdpaTypes& conditionTypes) {

@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace paacs::geo {
 enum class NativeCadMeshReason : std::uint8_t {
@@ -81,20 +82,37 @@ struct CadHexControl {
     bool quadratic = false;
     bool curved = false;
 };
+// Measurements from the exact bounds of two independently certified STEP boxes.
+struct NativeCadBoxInterface {
+    std::array<int, 2> bodyTags{};
+    const char* relation = "unresolved";
+    double gap = 0, overlapVolume = 0; // millimetres and cubic millimetres
+};
+// One joined face pair on the linear Hex8 grid, before optional elevation.
+struct NativeCadHexInterface {
+    std::array<int, 2> bodyTags{}, faceTags{};
+    std::uint64_t sharedQuads = 0, sharedNodes = 0;
+    double area = 0; // square millimetres
+};
 struct NativeCadHexReport {
     CadHexMethod method = CadHexMethod::Mapped;
     int sourceFaceTag = -1, targetFaceTag = -1;
-    // For a pair, a zero axis indicates different inferred counts.
+    // For an assembly, a zero axis indicates different inferred counts.
     std::array<std::uint32_t, 3> actualDivisions{};
     std::uint64_t interfaceQuads = 0;
-    std::array<int, 2> interfaceFaceTags{-1, -1};
+    double interfaceArea = 0; // summed matched Quad4 area, in square millimetres
+    std::array<int, 2> interfaceFaceTags{-1, -1}; // populated for a single interface
     bool curved = false;
     std::optional<algo::Hex27Outcome> elevation;
+    std::optional<NativeCadBoxInterface> boxInterface;
+    std::uint64_t interfaceCornerNodes = 0; // distinct shared linear nodes across all contacts
+    std::vector<NativeCadHexInterface> interfaces;
 };
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
-    // Strict Hex8/Hex27 on an affine block, two compatible axis-aligned
-    // blocks with a full shared face, one straight annulus or a planar polygonal sweep.
+    // Strict Hex8/Hex27 on an affine block, compatible axis-aligned blocks,
+    // one straight annulus or a planar polygonal sweep. Partial rectangular
+    // contacts use automatic Hex8 sizing.
     // Requires HexDominant elements and ConformingDomain assembly policy.
     std::optional<CadHexControl> hex;
     // IndependentParts preserves every original solid and its distinct nodes.

@@ -5,9 +5,11 @@
 
 #pragma once
 #include "paacs/mesh/Mesh.hpp"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace paacs::mesh {
 struct LinearVolumeAuditLimits {
@@ -21,6 +23,12 @@ struct LinearVolumeAuditLimits {
     // measurement on the same exact face grouping. Empty preserves the compact
     // legacy audit path. The audit does not certify these supplied volumes.
     std::span<const double> cellVolumes{};
+    bool collectBodyInterfaces = false;
+};
+struct BodyInterfaceSummary {
+    std::array<int, 2> bodyTags{};
+    std::uint64_t sharedFaces = 0, sharedNodes = 0, oppositeFaces = 0;
+    double area = 0;
 };
 struct LinearVolumeAudit {
     bool complete = false;
@@ -36,6 +44,8 @@ struct LinearVolumeAudit {
     std::uint64_t invalidVolumeData = 0;
     bool volumeGrowthMeasured = false;
     double maximumAdjacentVolumeRatio = 1, maximumAdjacentSizeRatio = 1;
+    bool bodyInterfacesMeasured = false;
+    std::vector<BodyInterfaceSummary> bodyInterfaces;
 };
 // Exact face-incidence audit for Tet4/Hex8/Prism6/Pyramid5 and their Tri3/Quad4
 // exterior faces. Groups by the smallest corner, then sorts full cyclic keys
