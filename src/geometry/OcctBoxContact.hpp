@@ -38,6 +38,15 @@ struct OcctBoxContactOptions {
     std::uint64_t maximumWorkingBytes = 512ULL * 1024 * 1024;
     const std::atomic<bool>* cancellation = nullptr;
     OcctBoxCertificateSession* certificateSession = nullptr;
+    bool allowContainedFace = false;
+};
+// Coordinates are exact bounds of the certified boxes. A negative host tag
+// denotes two complete faces. Face tags follow the order of the body arguments.
+struct OcctBoxFootprint {
+    Vec3 lower{}, upper{};
+    int normalAxis = -1, hostBodyTag = -1;
+    std::array<int, 2> faceTags{-1, -1};
+    double area = 0;
 };
 struct OcctBoxFaceContactOutcome {
     bool admitted = false, sourceImmutabilityVerified = false;
@@ -45,10 +54,12 @@ struct OcctBoxFaceContactOutcome {
     int firstBodyTag = -1, secondBodyTag = -1;
     std::uint64_t workUsed = 0;
     double nativeSkinArea = 0, expectedFullFaceArea = 0;
+    OcctBoxFootprint footprint;
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
 // corners and complete native expected-box Common volume. Material overlap,
-// partial faces and zero-area contacts are refused. Native operations use deep
+// edge and point contacts are refused. A strictly contained rectangular face
+// requires allowContainedFace. Native operations use deep
 // copies. The caller must still pair every contact triangle exactly, uniquely
 // and with opposite winding, and compare its summed area with nativeSkinArea.
 OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel&, int firstBodyTag,

@@ -141,6 +141,21 @@ int main() {
         const auto joinedBytes = bytes(joined);
         require(snapshot(*full.model) == sourceBefore, "mapped join modified source CAD");
 
+        auto pad = pair({1,1,1}, BRepPrimAPI_MakeBox(4,3,1).Shape());
+        auto footprintOptions = options;
+        footprintOptions.allowContainedFace = true;
+        const auto footprint = admitOcctBoxFaceContact(*pad.model,1,2,footprintOptions);
+        const auto reverseFootprint = admitOcctBoxFaceContact(*pad.model,2,1,footprintOptions);
+        require(footprint.admitted && reverseFootprint.admitted && footprint.sourceImmutabilityVerified &&
+                footprint.footprint.hostBodyTag == 1 && reverseFootprint.footprint.hostBodyTag == 1 &&
+                footprint.footprint.normalAxis == 2 && same(footprint.footprint.lower,{1,1,1}) &&
+                same(footprint.footprint.upper,{2,2,1}) && footprint.nativeSkinArea == 1 &&
+                footprint.footprint.faceTags[0] == reverseFootprint.footprint.faceTags[1] &&
+                footprint.footprint.faceTags[1] == reverseFootprint.footprint.faceTags[0],
+                "contained footprint retains exact limits and original side tags in either body order");
+        require(!admitOcctBoxFaceContact(*pad.model,1,2,options).admitted,
+                "full-face-only contact policy remains strict");
+
         auto partial = pair({1,.5,0});
         const auto partialBefore=snapshot(*partial.model);
         const auto partialResult=admitOcctBoxFaceContact(*partial.model,1,2,options);
