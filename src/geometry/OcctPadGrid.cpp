@@ -1,0 +1,421 @@
+// PAACS Mesh
+// SPDX-License-Identifier: MPL-2.0
+#include "OcctPadGrid.hpp"
+#include "OcctPadContact.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <numeric>
+
+namespace paacs::geo::detail {
+namespace {
+using Reason = NativeCadMeshReason;
+using Id = std::uint32_t;
+using Edge = std::pair<Id, Id>;
+using Polygon = std::vector<Id>;
+constexpr Reason invalid = Reason::UnresolvedBodyInterface;
+
+void require(bool condition, Reason reason) {
+    if (!condition) throw reason;
+}
+
+struct Budget {
+    const NativeCadMeshOptions& options;
+    std::uint64_t remaining, used = 0;
+    void tick(std::uint64_t amount = 1) {
+        require(amount <= remaining - used, Reason::BudgetExceeded);
+        used += amount;
+        if (options.geometry.cancellation && options.geometry.cancellation->load(std::memory_order_relaxed))
+            throw Reason::Cancelled;
+    }
+};
+
+struct Point {
+    Vec2 uv;
+    unsigned sides; // Bits 0..3 and 4..7 mark the original CAD sides of each prism.
+};
+struct Region {
+    Polygon boundary;
+    unsigned halfPlanes; // positive (interior) side of each line applied so far
+};
+struct Quad {
+    std::array<Id,4> nodes;
+    unsigned owners; // bit i if this face belongs to body i
+};
+
+double cross(Vec2 a, Vec2 b) { return a.u*b.v - a.v*b.u; }
+
+Id addPoint(std::vector<Point>& points, Vec2 uv, unsigned sides) {
+    require(std::isfinite(uv.u) && std::isfinite(uv.v), invalid);
+    require(points.size() < std::numeric_limits<Id>::max(), Reason::BudgetExceeded);
+    const auto id = static_cast<Id>(points.size());
+    points.push_back({uv, sides});
+    return id;
+}
+
+// Split the complete subdivision at once. Both regions sharing a crossed edge
+// receive the same intersection ID, even if they traverse the edge in reverse.
+void splitRegions(std::vector<Point>& points, std::vector<Region>& regions,
+                  Vec2 start, Vec2 end, unsigned bit, double roundoff, Budget& budget) {
+    const Vec2 edge = end-start;
+    const double length = edge.norm();
+    require(length > roundoff, invalid);
+    const Vec2 tangent = edge*(1./length);
+    std::vector<double> offsets;
+    offsets.reserve(points.size());
+    for (auto& point : points) {
+        const double offset = cross(tangent, point.uv-start);
+        if (std::abs(offset) <= roundoff) point.sides |= bit;
+        offsets.push_back(point.sides & bit ? 0. : offset);
+    }
+    std::map<Edge,Id> intersections;
+    std::vector<Region> result;
+    for (const auto& region : regions) {
+        budget.tick(region.boundary.size());
+        Polygon left, right;
+        for (std::size_t i = 0; i < region.boundary.size(); ++i) {
+            const Id a = region.boundary[i], b = region.boundary[(i+1)%region.boundary.size()];
+            const double da = offsets[a], db = offsets[b];
+            if (da >= 0) left.push_back(a);
+            if (da <= 0) right.push_back(a);
+            if ((da > 0 && db < 0) || (da < 0 && db > 0)) {
+                auto [it, inserted] = intersections.try_emplace(std::minmax(a,b), 0);
+                if (inserted) {
+                    const Vec2 p = points[a].uv + (points[b].uv - points[a].uv)*(da/(da-db));
+                    it->second = addPoint(points, p, (points[a].sides & points[b].sides) | bit);
+                }
+                left.push_back(it->second);
+                right.push_back(it->second);
+            }
+        }
+        if (left.size() >= 3) result.push_back({std::move(left), region.halfPlanes | bit});
+        if (right.size() >= 3) result.push_back({std::move(right), region.halfPlanes});
+    }
+    regions.swap(result);
+}
+
+std::vector<Region> arrange(const OcctPadContact& contact, std::vector<Point>& points, Budget& budget) {
+    // Eight infinite rectangle sides produce at most 37 regions. An outer
+    // frame encloses their union and disappears when empty regions are removed.
+    require(budget.options.maximumPrimitiveWorkingBytes >= 32*1024, Reason::BudgetExceeded);
+    Vec2 lo = contact.bodies[0].corners[0], hi = lo;
+    for (const auto& body : contact.bodies)
+        for (const auto& p : body.corners) {
+            lo.u = std::min(lo.u,p.u); lo.v = std::min(lo.v,p.v);
+            hi.u = std::max(hi.u,p.u); hi.v = std::max(hi.v,p.v);
+        }
+    const double span = std::max(hi.u-lo.u, hi.v-lo.v);
+    require(span > 0 && std::isfinite(span), invalid);
+    const Vec2 margin{span,span};
+    lo = lo-margin; hi = hi+margin;
+    addPoint(points,lo,0); addPoint(points,{hi.u,lo.v},0);
+    addPoint(points,hi,0); addPoint(points,{lo.u,hi.v},0);
+    std::vector<Region> regions{{{0,1,2,3},0}};
+    const double scale = std::max({std::abs(lo.u),std::abs(lo.v),std::abs(hi.u),std::abs(hi.v)});
+    const double roundoff = 32*std::numeric_limits<double>::epsilon()*scale;
+    for (unsigned body = 0; body < 2; ++body) {
+        const auto& corners = contact.bodies[body].corners;
+        for (unsigned side = 0; side < 4; ++side)
+            splitRegions(points, regions, corners[side], corners[(side+1)%4],
+                         1U << (4*body+side), roundoff, budget);
+    }
+    return regions;
+}
+
+Id midpoint(std::vector<Point>& points, std::map<Edge,Id>& midpoints, Id a, Id b) {
+    auto [it, inserted] = midpoints.try_emplace(std::minmax(a,b), 0);
+    if (inserted) {
+        const Vec2 x = points[a].uv, y = points[b].uv;
+        it->second = addPoint(points, {std::midpoint(x.u,y.u), std::midpoint(x.v,y.v)},
+                              points[a].sides & points[b].sides);
+    }
+    return it->second;
+}
+
+template<class P>
+void quadrantFan(const P& polygon, unsigned owners, std::vector<Point>& points,
+                 std::map<Edge,Id>& midpoints, std::vector<Quad>& out) {
+    Vec2 sum{};
+    for (Id id : polygon) sum = sum + points[id].uv;
+    const Id center = addPoint(points, sum*(1./polygon.size()), 0);
+    Id previous = midpoint(points, midpoints, polygon.back(), polygon.front());
+    for (std::size_t i = 0; i < polygon.size(); ++i) {
+        const Id a = polygon[i], b = polygon[(i+1)%polygon.size()];
+        const Id next = midpoint(points, midpoints, a, b);
+        out.push_back({{a,next,center,previous}, owners});
+        previous = next;
+    }
+}
+
+std::uint32_t divisions(double length, double target, double roundoff) {
+    const double ratio = length/target, nearest = std::round(ratio);
+    const double uncertainty = std::min(roundoff,1e-8*target);
+    const double count = nearest >= 1 && std::abs(length-nearest*target) <= uncertainty
+        ? nearest : std::ceil(ratio);
+    require(count >= 1 && count <= 1'000'000, Reason::BudgetExceeded);
+    return static_cast<std::uint32_t>(count);
+}
+
+struct PatchEdge {
+    Id a, b, parent;
+    std::uint32_t count;
+    Id firstInterior = 0;
+    Id station(Id start, std::uint32_t i) const {
+        if (start != a) i = count-i;
+        if (i == 0) return a;
+        return i == count ? b : firstInterior+(i-1);
+    }
+};
+
+Id family(std::vector<PatchEdge>& edges, Id i) {
+    while (edges[i].parent != i) {
+        edges[i].parent = edges[edges[i].parent].parent;
+        i = edges[i].parent;
+    }
+    return i;
+}
+
+Vec2 interpolate(Vec2 a, Vec2 b, double fraction) {
+    return {std::lerp(a.u,b.u,fraction), std::lerp(a.v,b.v,fraction)};
+}
+
+// Opposite edges of a bilinear quad require equal division counts. Propagate
+// the larger request only through those edges, including across shared quads.
+// All stations on an edge have one ID regardless of the side visiting it.
+void refine(std::vector<Point>& points, std::vector<Quad>& quads, double roundoff, Budget& budget) {
+    std::map<Edge,Id> edgeIds;
+    std::vector<PatchEdge> edges;
+    std::vector<std::array<Id,4>> patchEdges;
+    const auto& limits = budget.options.geometry;
+    for (const auto& q : quads) {
+        budget.tick(4);
+        auto& sides = patchEdges.emplace_back();
+        for (unsigned i = 0; i < 4; ++i) {
+            const Edge key = std::minmax(q.nodes[i],q.nodes[(i+1)%4]);
+            auto [it, inserted] = edgeIds.try_emplace(key,static_cast<Id>(edges.size()));
+            const Id edge = sides[i] = it->second;
+            if (inserted) {
+                const double length = (points[key.first].uv-points[key.second].uv).norm();
+                edges.push_back({key.first,key.second,edge,divisions(length,limits.targetSize,roundoff)});
+            }
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            const Id a = family(edges,sides[i]), b = family(edges,sides[i+2]);
+            edges[b].parent = a;
+            edges[a].count = std::max(edges[a].count, edges[b].count);
+        }
+    }
+    std::uint64_t totalPoints = points.size(), totalQuads = 0;
+    for (Id i = 0; i < edges.size(); ++i) {
+        edges[i].count = edges[family(edges,i)].count;
+        totalPoints += edges[i].count-1;
+    }
+    for (const auto& sides : patchEdges) {
+        const std::uint64_t nx = edges[sides[0]].count, ny = edges[sides[1]].count;
+        totalQuads += nx*ny;
+        totalPoints += (nx-1)*(ny-1);
+    }
+    if (totalQuads == quads.size()) return;
+    require(totalPoints <= std::numeric_limits<Id>::max() && totalQuads <= limits.maximumCells &&
+            totalPoints+totalQuads <= budget.remaining-budget.used, Reason::BudgetExceeded);
+    // Scratch includes the old point storage during reserve and the base
+    // patches and edge table, which remain live until the fine sheet is ready.
+    const std::uint64_t scratch = (totalPoints+points.capacity())*sizeof(Point) +
+        (totalQuads+quads.capacity())*sizeof(Quad) + edges.capacity()*sizeof(PatchEdge) +
+        patchEdges.capacity()*sizeof(std::array<Id,4>) + edgeIds.size()*(sizeof(std::pair<const Edge,Id>)+5*sizeof(void*));
+    require(scratch <= budget.options.maximumPrimitiveWorkingBytes, Reason::BudgetExceeded);
+    points.reserve(static_cast<std::size_t>(totalPoints));
+    std::vector<Quad> finer;
+    finer.reserve(static_cast<std::size_t>(totalQuads));
+    for (auto& edge : edges) {
+        edge.firstInterior = static_cast<Id>(points.size());
+        const Point a = points[edge.a], b = points[edge.b];
+        for (std::uint32_t i = 1; i < edge.count; ++i) {
+            budget.tick();
+            addPoint(points,interpolate(a.uv,b.uv,static_cast<double>(i)/edge.count),a.sides & b.sides);
+        }
+    }
+    for (std::size_t f = 0; f < quads.size(); ++f) {
+        const auto& q = quads[f];
+        const auto& sides = patchEdges[f];
+        const auto& bottom = edges[sides[0]], &right = edges[sides[1]];
+        const auto& top = edges[sides[2]], &left = edges[sides[3]];
+        const auto nx = bottom.count, ny = left.count;
+        const Id firstInterior = static_cast<Id>(points.size());
+        for (std::uint32_t j = 1; j < ny; ++j) {
+            const Vec2 a = points[left.station(q.nodes[0],j)].uv;
+            const Vec2 b = points[right.station(q.nodes[1],j)].uv;
+            for (std::uint32_t i = 1; i < nx; ++i) {
+                budget.tick();
+                addPoint(points,interpolate(a,b,static_cast<double>(i)/nx),0);
+            }
+        }
+        auto station = [&](std::uint32_t i, std::uint32_t j) {
+            if (j == 0) return bottom.station(q.nodes[0],i);
+            if (j == ny) return top.station(q.nodes[3],i);
+            if (i == 0) return left.station(q.nodes[0],j);
+            if (i == nx) return right.station(q.nodes[1],j);
+            return firstInterior+(j-1)*(nx-1)+(i-1);
+        };
+        for (std::uint32_t j = 0; j < ny; ++j) {
+            for (std::uint32_t i = 0; i < nx; ++i) {
+                budget.tick();
+                finer.push_back({{station(i,j),station(i+1,j),station(i+1,j+1),station(i,j+1)},q.owners});
+            }
+        }
+    }
+    quads.swap(finer);
+}
+
+std::vector<Quad> quadrangulate(const OcctPadContact& contact, std::vector<Point>& points, Budget& budget) {
+    const auto regions = arrange(contact, points, budget);
+    std::vector<Quad> quads;
+    {
+        std::map<Edge,Id> midpoints;
+        for (const auto& region : regions) {
+            const unsigned owners = ((region.halfPlanes & 15) == 15 ? 1U : 0U) |
+                                    ((region.halfPlanes & 240) == 240 ? 2U : 0U);
+            if (owners) quadrantFan(region.boundary, owners, points, midpoints, quads);
+        }
+    }
+    require(!quads.empty(), invalid);
+    double sharedArea = 0;
+    std::array<double,2> covered{};
+    for (const auto& q : quads) {
+        const auto a = points[q.nodes[0]].uv, c = points[q.nodes[2]].uv;
+        const double area = .5*(cross(points[q.nodes[1]].uv-a,c-a) + cross(c-a,points[q.nodes[3]].uv-a));
+        if (q.owners == 3) sharedArea += area;
+        for (unsigned owner = 0; owner < 2; ++owner) if (q.owners & (1U<<owner)) covered[owner] += area;
+        for (unsigned i = 0; i < 4; ++i) {
+            const Vec2 edge = points[q.nodes[(i+1)%4]].uv - points[q.nodes[i]].uv;
+            const Vec2 next = points[q.nodes[(i+2)%4]].uv - points[q.nodes[(i+1)%4]].uv;
+            require(cross(edge,next) > 0, invalid);
+        }
+    }
+    const auto agrees = [](double area, double expected) {
+        return expected > 0 && std::abs(area-expected) <= 1e-9*expected;
+    };
+    require(agrees(sharedArea,contact.contact.nativeSkinArea), invalid);
+    for (unsigned owner = 0; owner < 2; ++owner) {
+        const auto& p = contact.bodies[owner].corners;
+        require(agrees(covered[owner],cross(p[1]-p[0],p[3]-p[0])), invalid);
+    }
+    refine(points,quads,contact.frame.roundoff,budget);
+    return quads;
+}
+
+mesh::Classification nodeClass(const OcctPadRectangle& body, unsigned sides, int cap) {
+    if (!sides) return cap < 0 ? mesh::Classification{3,body.bodyTag} : mesh::Classification{2,body.capFaces[cap]};
+    if (std::has_single_bit(sides)) {
+        const unsigned i = std::countr_zero(sides);
+        return cap < 0 ? mesh::Classification{2,body.sideFaces[i]} : mesh::Classification{1,body.capEdges[cap][i]};
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        if (sides == ((1U<<i) | (1U<<((i+3)%4))))
+            return cap < 0 ? mesh::Classification{1,body.uprightEdges[i]} : mesh::Classification{0,body.vertices[cap][i]};
+    }
+    throw invalid;
+}
+
+struct Counts { std::uint64_t nodes = 0, cells = 0, bytes = 0; };
+
+void extrude(const OcctPadContact& contact, unsigned owner, const std::vector<Point>& points,
+             const std::vector<Quad>& quads, Budget& budget, Counts& totals, mesh::Mesh& mesh) {
+    const auto& body = contact.bodies[owner];
+    const auto& limits = budget.options.geometry;
+    const auto sideBits = [owner](unsigned mask) { return (mask >> (4*owner)) & 15; };
+    const std::uint64_t nz = divisions(body.z[1]-body.z[0],limits.targetSize,contact.frame.roundoff);
+    std::vector<Index> ordinal(points.size(),kInvalidIndex);
+    std::uint64_t faces = 0, sides = 0, columns = 0;
+    for (const auto& q : quads) {
+        budget.tick();
+        if (!(q.owners & (1U<<owner))) continue;
+        ++faces;
+        for (unsigned i = 0; i < 4; ++i) {
+            const Id a = q.nodes[i], b = q.nodes[(i+1)%4];
+            ordinal[a] = 0;
+            sides += sideBits(points[a].sides & points[b].sides) != 0;
+        }
+    }
+    for (auto& id : ordinal) {
+        budget.tick();
+        if (id == 0) id = static_cast<Index>(columns++);
+    }
+    require(columns >= 4 && faces > 0 && sides >= 4, invalid);
+    const std::uint64_t nodes = columns*(nz+1), hexes = faces*nz;
+    const std::uint64_t skins = 2*faces+sides*nz, cells = hexes+skins, connectivity = 8*hexes+4*skins;
+    const std::uint64_t bytes = nodes*(sizeof(Vec3)+sizeof(mesh::Classification)) +
+                                cells*sizeof(mesh::Cell) + connectivity*sizeof(Index);
+    require(nodes <= limits.maximumNodes - totals.nodes && cells <= limits.maximumCells - totals.cells &&
+            bytes <= limits.maximumOutputBytes - totals.bytes, Reason::BudgetExceeded);
+    totals.nodes += nodes;
+    totals.cells += cells;
+    totals.bytes += bytes;
+    require(totals.nodes <= limits.maximumMeshingWork &&
+            totals.cells <= limits.maximumMeshingWork-totals.nodes, Reason::BudgetExceeded);
+    const auto scratch = points.capacity()*sizeof(Point) + quads.capacity()*sizeof(Quad) + ordinal.capacity()*sizeof(Index);
+    require(totals.bytes <= budget.options.maximumPrimitiveWorkingBytes &&
+            scratch <= budget.options.maximumPrimitiveWorkingBytes-totals.bytes, Reason::BudgetExceeded);
+    const auto visits = (nz+1)*points.size() + nz*quads.size();
+    require(visits <= budget.remaining-budget.used, Reason::BudgetExceeded);
+    mesh.reserveAppend(nodes, cells, connectivity);
+    for (std::uint64_t k = 0; k <= nz; ++k) {
+        const int cap = k == 0 ? 0 : k == nz ? 1 : -1;
+        const double z = cap >= 0 ? body.z[cap] : std::lerp(body.z[0],body.z[1],static_cast<double>(k)/nz);
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            budget.tick();
+            if (ordinal[i] == kInvalidIndex) continue;
+            const auto& p = points[i];
+            mesh.addNode(contact.frame.toWorld({p.uv.u,p.uv.v,z}), nodeClass(body, sideBits(p.sides), cap));
+        }
+    }
+    for (std::uint64_t k = 0; k < nz; ++k) {
+        for (const auto& q : quads) {
+            budget.tick();
+            if (!(q.owners & (1U<<owner))) continue;
+            std::array<Index,8> n;
+            for (unsigned i = 0; i < 4; ++i) {
+                n[i] = static_cast<Index>(k*columns) + ordinal[q.nodes[i]];
+                n[i+4] = n[i] + static_cast<Index>(columns);
+            }
+            mesh.addCell(mesh::CellType::Hex8, n, {3,body.bodyTag});
+            if (k == 0) mesh.addCell(mesh::CellType::Quad4, {n[3],n[2],n[1],n[0]}, {2,body.capFaces[0]});
+            if (k+1 == nz) mesh.addCell(mesh::CellType::Quad4, {n[4],n[5],n[6],n[7]}, {2,body.capFaces[1]});
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned j = (i+1)%4;
+                const unsigned side = sideBits(points[q.nodes[i]].sides & points[q.nodes[j]].sides);
+                if (!side) continue;
+                require(std::has_single_bit(side), invalid);
+                mesh.addCell(mesh::CellType::Quad4, {n[i],n[j],n[j+4],n[i+4]}, {2,body.sideFaces[std::countr_zero(side)]});
+            }
+        }
+    }
+}
+} // namespace
+
+OcctPadGridOutcome meshOcctPadGrid(const OcctPadContact& contact, const NativeCadMeshOptions& options,
+                                   std::uint64_t remainingWork) noexcept {
+    OcctPadGridOutcome result;
+    Budget budget{options,std::min(remainingWork,options.geometry.maximumMeshingWork)};
+    try {
+        budget.tick();
+        require(std::isfinite(options.geometry.targetSize) && options.geometry.targetSize > 0, Reason::InvalidRequest);
+        std::vector<Point> points;
+        const auto quads = quadrangulate(contact, points, budget);
+        std::array<mesh::Mesh,2> meshes;
+        Counts totals;
+        for (unsigned owner = 0; owner < 2; ++owner)
+            extrude(contact, owner, points, quads, budget, totals, meshes[owner]);
+        result.bodies.swap(meshes);
+        result.reason = Reason::None;
+    } catch (Reason reason) { result.reason = reason; }
+      catch (const std::bad_alloc&) { result.reason = Reason::AllocationFailed; }
+      catch (const std::length_error&) { result.reason = Reason::BudgetExceeded; }
+      catch (...) { result.reason = Reason::InternalError; }
+    result.workUsed = budget.used;
+    return result;
+}
+} // namespace paacs::geo::detail

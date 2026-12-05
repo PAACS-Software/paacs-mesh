@@ -97,7 +97,7 @@ struct NativeCadHexInterface {
 struct NativeCadHexReport {
     CadHexMethod method = CadHexMethod::Mapped;
     int sourceFaceTag = -1, targetFaceTag = -1;
-    // For an assembly, a zero axis indicates different inferred counts.
+    // Zero when no single tensor-grid count describes the assembly axis.
     std::array<std::uint32_t, 3> actualDivisions{};
     std::uint64_t interfaceQuads = 0;
     double interfaceArea = 0; // summed matched Quad4 area, in square millimetres
@@ -110,9 +110,10 @@ struct NativeCadHexReport {
 };
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
-    // Strict Hex8/Hex27 on an affine block, rectangular blocks sharing a Cartesian frame,
-    // one straight annulus or a planar polygonal sweep. Partial rectangular
-    // contacts use automatic Hex8 sizing.
+    // Strict Hex8/Hex27 on an affine block, aligned rectangular blocks,
+    // one straight annulus or a planar polygonal sweep. Partial contacts,
+    // including two rectangular blocks turned about their common face normal,
+    // use automatic Hex8 sizing.
     // Requires HexDominant elements and ConformingDomain assembly policy.
     std::optional<CadHexControl> hex;
     // IndependentParts preserves every original solid and its distinct nodes.
