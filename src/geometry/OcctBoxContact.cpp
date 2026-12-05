@@ -6,6 +6,7 @@
 #include "OcctBoxContact.hpp"
 #include "OcctModelInternal.hpp"
 #include "paacs/predicates/Predicates.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepGProp.hxx>
@@ -18,10 +19,13 @@
 #include <Standard_OutOfMemory.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Compound.hxx>
+#include <gp_Ax2.hxx>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <ostream>
 #include <set>
 #include <streambuf>
@@ -118,15 +122,181 @@ double area(const TopoDS_Shape& shape) {
     return std::abs(properties.Mass());
 }
 bool has(const TopoDS_Shape& shape, TopAbs_ShapeEnum kind) { return TopExp_Explorer(shape, kind).More(); }
+const OcctBoxFrame& boxFrame(const OcctBoxContactOptions& options) {
+    static const OcctBoxFrame world;
+    return options.assemblyFrame ? options.assemblyFrame->frame : world;
+}
+int alignedAxis(Vec3 normal, const OcctBoxFrame& frame) {
+    if (!finite(normal)) return -1;
+    const double threshold = frame.identity ? 1e-14 : 2e-12;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(std::abs(normal.dot(frame.axes[axis])) - 1) <= threshold &&
+            std::abs(normal.dot(frame.axes[(axis + 1) % 3])) <= threshold &&
+            std::abs(normal.dot(frame.axes[(axis + 2) % 3])) <= threshold) return axis;
+    }
+    return -1;
+}
+bool exactCartesianCorners(const OcctModel& model, const GSolid& solid, Context& context) {
+    std::array<std::array<double, 2>, 3> levels{};
+    std::array<unsigned, 3> counts{};
+    const auto faces = solid.boundaryFaceTags();
+    need(faces.size() == 6, Reason::UnsupportedBody);
+    for (int tag : faces) {
+        context.tick();
+        const auto loops = model.boundaryUses(tag);
+        need(loops.size() == 1 && loops.front().edges.size() == 4, Reason::UnsupportedBody);
+        for (const auto& use : loops.front().edges) {
+            context.tick();
+            const auto* vertex = model.vertex(use.startVertexTag);
+            need(vertex && finite(vertex->position()), Reason::UnsupportedBody);
+            for (int axis = 0; axis < 3; ++axis) {
+                const double x = coord(vertex->position(), axis);
+                auto& v = levels[axis];
+                auto& n = counts[axis];
+                if (std::find(v.begin(), v.begin()+n, x) != v.begin()+n) continue;
+                if (n == 2) return false;
+                v[n++] = x;
+            }
+        }
+    }
+    return counts == std::array<unsigned, 3>{2,2,2};
+}
+OcctBoxAssemblyFrame assemblyFrame(const OcctModel& model, Context& context) {
+    OcctBoxAssemblyFrame result;
+    auto& frame = result.frame;
+    const auto solids = model.solids();
+    need(!solids.empty(), Reason::InvalidRequest);
+    const auto faces = solids.front()->boundaryFaceTags();
+    need(faces.size() == 6, Reason::UnsupportedBody);
+    std::array<Vec3, 6> normals;
+    bool worldAligned = true;
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        context.tick();
+        const auto* descriptor = model.surfaceDescriptor(faces[i]);
+        need(descriptor && descriptor->kind == SurfaceKind::Plane && finite(descriptor->axis),
+             Reason::UnsupportedBody);
+        normals[i] = descriptor->axis.normalized();
+        worldAligned &= alignedAxis(normals[i], frame) >= 0;
+    }
+    // A nominal quarter-turn can leave sin/cos roundoff in the actual CAD
+    // corners. Only take the exact world route if every box is Cartesian in
+    // the imported coordinates themselves.
+    if (worldAligned && std::all_of(solids.begin(), solids.end(),
+        [&](const GSolid* solid) { return exactCartesianCorners(model, *solid, context); })) return result;
+
+    frame.identity = false;
+    frame.axes[0] = normals.front();
+    const auto second = std::find_if(normals.begin() + 1, normals.end(),
+        [&](Vec3 normal) { return std::abs(frame.axes[0].dot(normal)) < 2e-12; });
+    need(second != normals.end(), Reason::UnsupportedBody);
+    frame.axes[2] = frame.axes[0].cross(*second).normalized();
+    frame.axes[1] = frame.axes[2].cross(frame.axes[0]).normalized();
+    const auto firstLoop = model.boundaryUses(faces.front());
+    need(firstLoop.size() == 1 && firstLoop.front().edges.size() == 4, Reason::UnsupportedBody);
+    const auto* origin = model.vertex(firstLoop.front().edges.front().startVertexTag);
+    need(origin && finite(origin->position()), Reason::UnsupportedBody);
+    frame.origin = origin->position();
+
+    // Derive the plane uncertainty from the imported planar vertices. STEP
+    // decimal precision and dot products can spread four coplanar corners
+    // over several representable coordinates in the local frame.
+    need(solids.size() <= context.options.maximumWorkingBytes / (12 * sizeof(OcctBoxAssemblyFrame::Plane)),
+         Reason::BudgetExceeded);
+    double magnitude = 0, spread = 0;
+    for (const auto* solid : solids) {
+        const auto sides = solid->boundaryFaceTags();
+        need(sides.size() == 6, Reason::UnsupportedBody);
+        for (int tag : sides) {
+            context.tick();
+            const auto* descriptor = model.surfaceDescriptor(tag);
+            need(descriptor && descriptor->kind == SurfaceKind::Plane, Reason::UnsupportedBody);
+            const int axis = alignedAxis(descriptor->axis, frame);
+            need(axis >= 0, Reason::UnsupportedBody);
+            const auto loops = model.boundaryUses(tag);
+            need(loops.size() == 1 && loops.front().outer && loops.front().edges.size() == 4, Reason::UnsupportedBody);
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            for (const auto& use : loops.front().edges) {
+                context.tick();
+                const auto* vertex = model.vertex(use.startVertexTag);
+                need(vertex && finite(vertex->position()), Reason::UnsupportedBody);
+                const Vec3 p = vertex->position();
+                const auto local = frame.toLocal(p);
+                magnitude = std::max({magnitude, std::abs(local.x), std::abs(local.y), std::abs(local.z)});
+                const double at = coord(local, axis);
+                need(std::isfinite(at), Reason::UnsupportedBody);
+                lo = std::min(lo, at);
+                hi = std::max(hi, at);
+            }
+            spread = std::max(spread, hi - lo);
+            result.planes[axis].push_back({lo, hi, 0});
+        }
+    }
+    // Never use the CAD modeling tolerance to weld planes. Bound the
+    // permissible coordinate correction even for poorly conditioned models.
+    constexpr double maximumRoundoffMm = 1e-10;
+    const double arithmetic = 32 * std::numeric_limits<double>::epsilon() * magnitude;
+    frame.roundoff = arithmetic + 4 * spread;
+    need(frame.roundoff <= maximumRoundoffMm, Reason::UnsupportedBody);
+    for (int axis = 0; axis < 3; ++axis) {
+        auto& planes = result.planes[axis];
+        std::sort(planes.begin(), planes.end(), [&](const auto& a, const auto& b) {
+            context.tick();
+            return a.lower < b.lower;
+        });
+        std::size_t count = 0;
+        for (std::size_t first = 0; first < planes.size();) {
+            const double lower = planes[first].lower - arithmetic;
+            double upper = planes[first].upper + arithmetic;
+            double commonLower = lower, commonUpper = upper;
+            std::size_t next = first + 1;
+            for (; next < planes.size(); ++next) {
+                context.tick();
+                const double lo = planes[next].lower - arithmetic, hi = planes[next].upper + arithmetic;
+                if (lo > upper) break;
+                // Every merged face must support the same plane. A chain of
+                // overlapping intervals without a common point is ambiguous.
+                commonLower = std::max(commonLower, lo);
+                commonUpper = std::min(commonUpper, hi);
+                need(commonLower <= commonUpper, Reason::UnsupportedBody);
+                upper = std::max(upper, hi);
+            }
+            planes[count++] = {lower, upper, std::midpoint(commonLower, commonUpper)};
+            first = next;
+        }
+        planes.resize(count);
+        auto& margin = frame.containmentRoundoff[axis];
+        margin = frame.roundoff;
+        for (std::size_t i = 1; i < planes.size(); ++i)
+            margin = std::min(margin, 0.25 * (planes[i].coordinate - planes[i-1].coordinate));
+    }
+    return result;
+}
+Vec3 canonicalCorner(Vec3 world, const OcctBoxContactOptions& options) {
+    const auto& frame = boxFrame(options);
+    if (frame.identity) return world;
+    const auto local = frame.toLocal(world);
+    std::array<double, 3> out{};
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto& planes = options.assemblyFrame->planes[axis];
+        const double at = coord(local, axis);
+        const auto it = std::lower_bound(planes.begin(), planes.end(), at,
+            [](const auto& plane, double x) { return plane.upper < x; });
+        need(it != planes.end() && it->lower <= at, Reason::UnsupportedBody);
+        out[axis] = it->coordinate;
+    }
+    return {out[0], out[1], out[2]};
+}
 struct Box {
     int tag = -1;
     Vec3 lower{1e300, 1e300, 1e300}, upper{-1e300, -1e300, -1e300};
     double cadVolume = 0;
     std::array<const GVertex*, 8> corners{};
     std::set<int> faceTags;
+    std::array<int, 6> sideTags{};
     TopoDS_Shape native;
 };
 Box certify(const OcctModel& model, int tag, Context& context) {
+    const auto& frame = boxFrame(context.options);
     const auto* solid = model.solid(tag);
     need(solid != nullptr, Reason::InvalidRequest);
     Box result;
@@ -158,7 +328,7 @@ Box certify(const OcctModel& model, int tag, Context& context) {
         context.tick();
         const auto* vertex = model.vertex(vertexTag);
         need(vertex && finite(vertex->position()), Reason::UnsupportedBody);
-        const auto p = vertex->position();
+        const auto p = canonicalCorner(vertex->position(), context.options);
         result.lower = {std::min(result.lower.x, p.x), std::min(result.lower.y, p.y), std::min(result.lower.z, p.z)};
         result.upper = {std::max(result.upper.x, p.x), std::max(result.upper.y, p.y), std::max(result.upper.z, p.z)};
     }
@@ -167,11 +337,10 @@ Box certify(const OcctModel& model, int tag, Context& context) {
     for (int vertexTag : vertices) {
         context.tick();
         const auto* vertex = model.vertex(vertexTag);
-        const auto p = vertex->position();
+        const auto p = canonicalCorner(vertex->position(), context.options);
         unsigned mask = 0;
         for (int axis = 0; axis < 3; ++axis) {
-            // No coordinate tolerance: actual native vertices must be exactly
-            // the eight corners of the common world-aligned box frame.
+            // Every vertex must identify one of the eight distinct corners.
             need(coord(p, axis) == coord(result.lower, axis) || coord(p, axis) == coord(result.upper, axis), Reason::UnsupportedBody);
             if (coord(p, axis) == coord(result.upper, axis)) mask |= 1U << axis;
         }
@@ -183,24 +352,21 @@ Box certify(const OcctModel& model, int tag, Context& context) {
         context.tick();
         const auto* descriptor = model.surfaceDescriptor(faceTag);
         need(descriptor && finite(descriptor->axis) && finite(descriptor->origin), Reason::UnsupportedBody);
-        int normalAxis = -1;
-        // Native 90-degree directions contain sin/cos roundoff (e.g. 6e-17).
-        // This recognition guard never changes corner/contact coordinates;
-        // complete expected-box Common and native volume prove the body below.
-        for (int axis = 0; axis < 3; ++axis)
-            if (std::abs(std::abs(coord(descriptor->axis, axis)) - 1) <= 1e-14) normalAxis = axis;
+        const int normalAxis = alignedAxis(descriptor->axis, frame);
         need(normalAxis >= 0, Reason::UnsupportedBody);
-        for (int axis = 0; axis < 3; ++axis)
-            if (axis != normalAxis) need(std::abs(coord(descriptor->axis, axis)) <= 1e-14, Reason::UnsupportedBody);
-        const auto at = coord(descriptor->origin, normalAxis);
+        const auto at = coord(frame.toLocal(descriptor->origin), normalAxis);
         const bool high = std::abs(at - coord(result.upper, normalAxis)) < std::abs(at - coord(result.lower, normalAxis));
         need(std::abs(at - coord(high ? result.upper : result.lower, normalAxis)) <= model.tolerance(2, faceTag), Reason::UnsupportedBody);
-        need(sides.insert(2 * normalAxis + high).second, Reason::UnsupportedBody);
+        const int side = 2 * normalAxis + high;
+        need(sides.insert(side).second, Reason::UnsupportedBody);
+        result.sideTags[side] = faceTag;
     }
     const double expected = span.x * span.y * span.z;
     need(std::isfinite(expected) && expected > 0 && std::abs(expected - result.cadVolume) <= expected * 1e-10, Reason::UnsupportedBody);
     context.tick();
-    const auto ideal = BRepPrimAPI_MakeBox(gp_Pnt(result.lower.x, result.lower.y, result.lower.z), span.x, span.y, span.z).Shape();
+    const Vec3 p = frame.toWorld(result.lower), x = frame.axes[0], z = frame.axes[2];
+    const gp_Ax2 placement(gp_Pnt(p.x,p.y,p.z), gp_Dir(z.x,z.y,z.z), gp_Dir(x.x,x.y,x.z));
+    const auto ideal = BRepPrimAPI_MakeBox(placement, span.x, span.y, span.z).Shape();
     const double commonVolume = volume(common(result.native, ideal, context));
     need(std::isfinite(commonVolume) && std::abs(commonVolume - expected) <= expected * 1e-10, Reason::UnsupportedBody);
     return result;
@@ -216,21 +382,90 @@ TopoDS_Shape skin(const TopoDS_Shape& source, Context& context) {
     }
     return result;
 }
-double fullFaceArea(const Box& first, const Box& second) {
-    int normalAxis = -1;
+OcctBoxGridSource gridSource(const OcctModel& model, const Box& box, Context& context) {
+    OcctBoxGridSource source{box.lower, box.upper, {}};
+    source.frame = boxFrame(context.options);
+    auto& block = source.block;
+    block.volumeClassification = {3, box.tag};
+    const auto& hex = topo::traits(topo::ElementType::Hex8);
+    for (unsigned i = 0; i < hex.cornerCount; ++i) {
+        const auto p = hex.refCoords[i];
+        const unsigned mask = unsigned(p.x > 0) + 2 * unsigned(p.y > 0) + 4 * unsigned(p.z > 0);
+        block.vertexClassifications[i] = {0, box.corners[mask]->tag()};
+    }
+    // Collect actual CAD edge tags by endpoint pair, independent of wire winding.
+    std::map<std::pair<int, int>, int> edges;
+    for (const int face : box.faceTags)
+        for (const auto& wire : model.boundaryUses(face))
+            for (const auto& edge : wire.edges) {
+                context.tick();
+                edges[std::minmax(edge.startVertexTag, edge.endVertexTag)] = edge.edgeTag;
+            }
+    for (unsigned i = 0; i < hex.edgeCount; ++i) {
+        const auto e = hex.edges[i];
+        const auto found = edges.find(std::minmax(block.vertexClassifications[e.a].tag,
+                                                 block.vertexClassifications[e.b].tag));
+        need(found != edges.end(), Reason::UnsupportedBody);
+        block.edgeClassifications[i] = {1, found->second};
+    }
+    // StructuredBlockFace order is -Z, +Z, -Y, +X, +Y, -X.
+    constexpr std::array<int, 6> sides{4, 5, 2, 1, 3, 0};
+    for (std::size_t i = 0; i < sides.size(); ++i)
+        block.boundaryClassifications[i] = {2, box.sideTags[sides[i]]};
+    return source;
+}
+NativeCadBoxInterface measureBoxes(const Box& first, const Box& second) {
+    NativeCadBoxInterface result{{first.tag, second.tag}};
+    std::array<double, 3> distances{};
+    double volume = 1;
+    unsigned touchingAxes = 0;
     for (int axis = 0; axis < 3; ++axis) {
-        if (coord(first.upper, axis) == coord(second.lower, axis) || coord(second.upper, axis) == coord(first.lower, axis)) {
-            if (normalAxis >= 0) return 0;
-            normalAxis = axis;
+        const double span = std::min(coord(first.upper, axis), coord(second.upper, axis)) -
+                            std::max(coord(first.lower, axis), coord(second.lower, axis));
+        distances[axis] = std::max(0., -span);
+        volume *= std::max(0., span);
+        touchingAxes += span == 0;
+    }
+    result.gap = std::hypot(distances[0], distances[1], distances[2]);
+    result.overlapVolume = volume;
+    need(std::isfinite(result.gap) && std::isfinite(volume), Reason::GeometryError);
+    if (result.gap > 0) result.relation = "gap";
+    else if (touchingAxes == 0) {
+        need(volume > 0, Reason::GeometryError);
+        result.relation = "material_overlap";
+    } else if (touchingAxes == 1) result.relation = "face_contact";
+    else if (touchingAxes == 2) result.relation = "edge_contact";
+    else result.relation = "point_contact";
+    return result;
+}
+OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowPartial) {
+    OcctBoxFootprint patch;
+    patch.lower = {std::max(first.lower.x, second.lower.x), std::max(first.lower.y, second.lower.y),
+                   std::max(first.lower.z, second.lower.z)};
+    patch.upper = {std::min(first.upper.x, second.upper.x), std::min(first.upper.y, second.upper.y),
+                   std::min(first.upper.z, second.upper.z)};
+    double area = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        const bool firstHigh = coord(first.upper, axis) == coord(second.lower, axis);
+        if (firstHigh || coord(second.upper, axis) == coord(first.lower, axis)) {
+            need(patch.normalAxis < 0, Reason::PartialFaceContact);
+            patch.normalAxis = axis;
+            patch.faceTags = {first.sideTags[2 * axis + firstHigh], second.sideTags[2 * axis + !firstHigh]};
+            continue;
         }
+        const double loA = coord(first.lower, axis), hiA = coord(first.upper, axis);
+        const double loB = coord(second.lower, axis), hiB = coord(second.upper, axis);
+        const double lo = coord(patch.lower, axis), hi = coord(patch.upper, axis);
+        const double span = hi - lo;
+        need(span > 0, Reason::PartialFaceContact);
+        area *= span;
+        patch.wholeFaces[0] &= lo == loA && hi == hiA;
+        patch.wholeFaces[1] &= lo == loB && hi == hiB;
     }
-    if (normalAxis < 0) return 0;
-    double result = 1;
-    for (int axis = 0; axis < 3; ++axis) if (axis != normalAxis) {
-        if (coord(first.lower, axis) != coord(second.lower, axis) || coord(first.upper, axis) != coord(second.upper, axis)) return 0;
-        result *= coord(first.upper, axis) - coord(first.lower, axis);
-    }
-    return std::isfinite(result) && result > 0 ? result : 0;
+    need(patch.normalAxis >= 0 && std::isfinite(area) && area > 0, Reason::PartialFaceContact);
+    need(allowPartial || !patch.needsImprint(), Reason::PartialFaceContact);
+    patch.area = area;
+    return patch;
 }
 bool unchanged(const OcctModel& model, const std::string& before, const OcctBoxContactOptions& options) noexcept {
     if (before.empty()) return false;
@@ -239,6 +474,21 @@ bool unchanged(const OcctModel& model, const std::string& before, const OcctBoxC
 }
 } // namespace
 
+OcctBoxAssemblyFrameOutcome prepareOcctBoxAssemblyFrame(const OcctModel& model,
+    const OcctBoxContactOptions& options) noexcept {
+    OcctBoxAssemblyFrameOutcome result;
+    Context context{options, result.workUsed};
+    try {
+        validate(options, context);
+        result.assembly = assemblyFrame(model, context);
+        result.reason = Reason::None;
+    } catch (const Stop& stopped) { result.reason = stopped.reason; }
+    catch (const Standard_OutOfMemory&) { result.reason = Reason::AllocationFailed; }
+    catch (const std::bad_alloc&) { result.reason = Reason::AllocationFailed; }
+    catch (...) { result.reason = Reason::InternalError; }
+    return result;
+}
+
 struct OcctBoxCertificateSession::Impl {
     struct Entry {
         Box box;
@@ -246,12 +496,13 @@ struct OcctBoxCertificateSession::Impl {
     };
     static constexpr std::size_t maximumEntries = 256;
     static constexpr std::uint64_t reservedEntryBytes = maximumEntries * 1024;
-    Impl(const OcctModel& model, const std::string& bytes)
-        : model(&model), identity(model.identity()), source(bytes) {}
+    Impl(const OcctModel& model, const std::string& bytes, const OcctBoxAssemblyFrame* axes)
+        : model(&model), identity(model.identity()), source(bytes), frame(axes) {}
 
     const OcctModel* model;
     std::uint64_t identity;
     std::string source;
+    const OcctBoxAssemblyFrame* frame;
     std::map<int,Entry> entries;
 };
 
@@ -273,10 +524,10 @@ struct OcctBoxCertificateAccess {
             return nullptr;
         }
         if (cache && (cache->model != &model || cache->identity != model.identity() ||
-                      cache->source != before))
+                      cache->source != before || cache->frame != options.assemblyFrame))
             cache.reset();
         if (!cache) {
-            try { cache = std::make_unique<Cache>(model, before); }
+            try { cache = std::make_unique<Cache>(model, before, options.assemblyFrame); }
             catch (const std::bad_alloc&) { return nullptr; }
         }
         return cache.get();
@@ -318,15 +569,22 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         auto* certificates = OcctBoxCertificateAccess::bind(model, before, options);
         const auto first = OcctBoxCertificateAccess::certifiedBox(certificates, model, firstBodyTag, context);
         const auto second = OcctBoxCertificateAccess::certifiedBox(certificates, model, secondBodyTag, context);
+        result.measurements = measureBoxes(first, second);
+        need(result.measurements->gap == 0, Reason::PartialFaceContact);
+        need(result.measurements->overlapVolume == 0, Reason::MaterialOverlap);
         const auto material = common(first.native, second.native, context);
         need(!has(material, TopAbs_SOLID), Reason::MaterialOverlap);
-        result.expectedFullFaceArea = fullFaceArea(first, second);
-        need(result.expectedFullFaceArea > 0, Reason::PartialFaceContact);
+        result.footprint = contactFootprint(first, second, options.allowPartialFace);
+        result.footprint.frame = boxFrame(options);
+        if (!result.footprint.needsImprint())
+            result.expectedFullFaceArea = result.footprint.area;
+        if (result.footprint.needsImprint() || options.requireGridSources)
+            result.gridSources = {gridSource(model, first, context), gridSource(model, second, context)};
         const auto nativeSkin = common(skin(first.native, context), skin(second.native, context), context);
         need(has(nativeSkin, TopAbs_FACE), Reason::PartialFaceContact);
         context.tick(); result.nativeSkinArea = area(nativeSkin);
         need(std::isfinite(result.nativeSkinArea) && result.nativeSkinArea > 0 &&
-            std::abs(result.nativeSkinArea - result.expectedFullFaceArea) <= 1e-10 * std::max(1.0, result.expectedFullFaceArea), Reason::GeometryError);
+            std::abs(result.nativeSkinArea - result.footprint.area) <= 1e-10 * result.footprint.area, Reason::GeometryError);
         context.tick(); result.sourceImmutabilityVerified = unchanged(model, before, options);
         need(result.sourceImmutabilityVerified, Reason::SourceChanged);
         context.tick(); result.admitted = true; result.reason = Reason::None;
