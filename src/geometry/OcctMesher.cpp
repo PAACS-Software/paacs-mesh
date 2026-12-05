@@ -2021,7 +2021,9 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         std::set<int> selected;
         for(const auto& control:o.faceSizes) {
             need(model.face(control.faceTag)&&control.size>0&&finite(control.size)&&control.growth>=1&&
-                 finite(control.growth)&&selected.insert(control.faceTag).second,NativeCadMeshReason::InvalidRequest);
+                 finite(control.growth)&&finite(control.fineBand)&&control.fineBand>=0&&
+                 finite(control.transitionDistance)&&control.transitionDistance>=0&&selected.insert(control.faceTag).second,NativeCadMeshReason::InvalidRequest);
+            need(spatialSizing || (control.fineBand==0 && control.transitionDistance==0), NativeCadMeshReason::UnsupportedControl);
             if(spatialSizing) {
                 const auto owners=model.faceOwners(control.faceTag);
                 need(control.size<=o.geometry.targetSize&&owners.size()==1&&

@@ -31,6 +31,8 @@ CASES = (
     ("narrowing_passage", layer_options("1", "3"), 5.6, {"Prism3D6", "Tetrahedra3D4"}),
     ("rotated_narrowing_duct", layer_options("1", "3"), 5.6, {"Prism3D6", "Tetrahedra3D4"}),
     ("tight_passage", (*layer_options("5", "6"), "--fit-layers-to-gap"), .54, {"Prism3D6", "Tetrahedra3D4"}),
+    ("tight_passage", (*layer_options("5", "6"), "--fit-layers-to-gap",
+                       "--minimum-core-thickness", ".05"), .54, {"Prism3D6", "Tetrahedra3D4"}),
     ("thin_l_beam", sweep_options("1"), 21.375, {"Hexahedra3D8"}),
     ("thin_l_beam", sweep_options("2"), 21.375, {"Hexahedra3D27"}),
     ("l_section", sweep_options("1"), 16, {"Hexahedra3D8"}),
@@ -87,6 +89,14 @@ def main():
                            check=True, timeout=90, stdout=subprocess.DEVNULL)
             cells = check_import(path, volume, kinds)
             print(f"{name} {dict(cells)}: {volume} mm^3", flush=True)
+        bracket = Path(directory) / "feature_bracket.mdpa"
+        subprocess.run([str(args.cli.resolve()), str(fixtures / "rotated_sizing_bracket.step"), ".9",
+                        str(bracket), "--native-cad", "--resource-policy", "normal",
+                        "--face-size-distance", "9", ".17", ".1", "1.1",
+                        "--face-size-growth", "10", ".17", ".1", "1.55", "--output-format", "mdpa"],
+                       check=True, timeout=90, stdout=subprocess.DEVNULL)
+        exact = 6 * 1.6 + 2.4 * 1.4 + .6**2 * (1 - math.pi / 4) - math.pi * .65**2
+        print("feature_bracket", dict(check_import(bracket, exact, {"Tetrahedra3D4"}, .005)), flush=True)
         for name, walls in ELBOW_CASES:
             path = Path(directory) / (name + ".mdpa")
             wall_args = [arg for face in walls for arg in ("--wall-face", str(face))]

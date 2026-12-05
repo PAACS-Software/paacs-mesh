@@ -9,7 +9,9 @@
 #include "paacs/algo/GeometryMesher.hpp"
 #include "paacs/algo/Hex27Mesher.hpp"
 #include "paacs/algo/PrimitiveMesher.hpp"
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -21,7 +23,26 @@ enum class NativeCadMeshReason : std::uint8_t {
     BudgetExceeded, Cancelled, AllocationFailed, InternalError,
     QualityRequirementNotMet, SizeRequirementNotMet
 };
-struct CadFaceSizeControl { int faceTag = -1; double size = 0, growth = 1.3; };
+struct CadFaceSizeControl {
+    int faceTag = -1;
+    double size = 0, growth = 1.3;
+    // Distances from the trimmed face, in mm. Keep the fine size through fineBand.
+    // A positive transitionDistance reaches the global size over that additional distance.
+    double fineBand = 0, transitionDistance = 0;
+
+    // Requested target in mm for a validated spatial control. The growth slope
+    // gives the specified ratio between ideal adjacent cell-centre sizes.
+    double targetAtDistance(double distance, double globalSize, double minimumSize = 0) const {
+        const double local = std::max(size, minimumSize);
+        const double beyond = std::max(0., distance - fineBand);
+        if (transitionDistance > 0) {
+            if (beyond >= transitionDistance) return globalSize;
+            return std::lerp(local, globalSize, beyond / transitionDistance);
+        }
+        const double slope = 2 * (1 - 2 / (growth + 1));
+        return std::min(globalSize, local + slope * beyond);
+    }
+};
 struct CadBoxSizeControl {
     Vec3 lower{}, upper{};
     double size = 0, growth = 1.3;

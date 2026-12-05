@@ -29,6 +29,7 @@ struct OcctPrismLayerOptions {
     mesh::LinearVolumeAuditLimits auditLimits{};
     int threads = 1;
     const std::atomic<bool>* cancellation = nullptr;
+    double minimumCoreThickness = 0; // mm along the wall-to-wall columns, or radial clearance
 };
 
 enum class OcctPrismLayerReason : std::uint8_t {
@@ -60,6 +61,7 @@ struct OcctPrismLayerOutcome {
     // Actual surfaces bounding the shortest column of a supported duct.
     std::array<int, 2> gapFaces{-1,-1};
     double minimumColumnGap = 0;
+    double requestedCoreThickness = 0, achievedCoreThickness = 0;
 };
 
 // Single verified CAD cylinder, concentric annulus, solid circular elbow, or

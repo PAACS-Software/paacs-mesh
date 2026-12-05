@@ -278,7 +278,7 @@ def _options(values):
     result["face_sizes"], result["volume_controls"] = [], []
     seen = set()
     for index, control in enumerate(sequence(values["face_sizes"], "face sizes")):
-        if not isinstance(control, dict) or set(control) != {"tag", "size", "growth"}:
+        if not isinstance(control, dict) or not {"tag", "size", "growth"} <= set(control) or set(control) - {"tag", "size", "growth", "transition_distance", "fine_band"}:
             raise ValueError(f"face_sizes[{index}] must contain tag, size and growth")
         tag = integer(control["tag"], f"face_sizes[{index}].tag")
         if tag in seen:
@@ -286,6 +286,12 @@ def _options(values):
         seen.add(tag)
         result["face_sizes"].append({"tag": tag, "size": _positive(control["size"], f"face tag {tag} size"),
                                      "growth": None if control["growth"] is None else number(control["growth"], f"face tag {tag} growth", minimum=1)})
+        if "transition_distance" in control:
+            if control["growth"] is not None:
+                raise ValueError("choose either growth or transition_distance for a face")
+            result["face_sizes"][-1]["transition_distance"] = _positive(control["transition_distance"], "transition_distance")
+        if "fine_band" in control:
+            result["face_sizes"][-1]["fine_band"] = number(control["fine_band"], "fine_band", minimum=0)
     for index, control in enumerate(sequence(values["volume_controls"], "volume controls")):
         if not isinstance(control, dict) or set(control) != {"lower", "upper", "size", "growth"}:
             raise ValueError(f"volume_controls[{index}] must contain lower, upper, size and growth")
@@ -294,6 +300,10 @@ def _options(values):
             raise ValueError(f"volume_controls[{index}] lower coordinates must be strictly below upper coordinates")
         result["volume_controls"].append({"lower": lo, "upper": hi, "size": _positive(control["size"], f"volume_controls[{index}] size"),
                                           "growth": None if control["growth"] is None else number(control["growth"], f"volume_controls[{index}] growth", minimum=1)})
+    if result["native_sizing"] is False and any(
+        face.get("fine_band", 0) > 0 or "transition_distance" in face for face in result["face_sizes"]
+    ):
+        raise ValueError("Distance and fine_band controls require native spatial sizing")
     if result["volume_controls"] and result["native_sizing"] is False:
         raise ValueError("Box controls require native spatial sizing")
     return result
@@ -337,8 +347,8 @@ def create_recipe(model, size, *, face_sizes=(), selected_face_sizes=(), volume_
                   attempt_seconds=None):
     """Capture controls, source identity and intent without changing model policy.
 
-    selected_face_sizes contains (FaceSelection, size) or (FaceSelection, size,
-    growth) entries, matching CadModel.mesh(). None means no optional controls.
+    selected_face_sizes accepts the same face selections, sizes and optional
+    growth or distance profiles as CadModel.mesh().
     Retry sizes are explicit fractions of the original global
     size; existing face/box/minimum controls and resource budgets are unchanged.
     Quality thresholds and construction effort/caps remain fixed across retries.
@@ -348,12 +358,16 @@ def create_recipe(model, size, *, face_sizes=(), selected_face_sizes=(), volume_
             raise ValueError("model must be a CadModel")
         model._assert_identity()
         faces, boxes = [], []
-        for control in sequence(() if face_sizes is None else face_sizes, "face_sizes"):
+        controls = sequence(() if face_sizes is None else face_sizes, "face_sizes")
+        for control in [*controls, *_selected_face_controls(model, selected_face_sizes)]:
             if not isinstance(control, _native.FaceSize):
                 raise ValueError("face_sizes must contain FaceSize controls")
-            faces.append({"tag": control.tag, "size": control.size, "growth": control.growth})
-        for control in _selected_face_controls(model, selected_face_sizes):
-            faces.append({"tag": control.tag, "size": control.size, "growth": control.growth})
+            row = {"tag": control.tag, "size": control.size, "growth": control.growth}
+            if control.transition_distance is not None:
+                row["transition_distance"] = control.transition_distance
+            if control.fine_band:
+                row["fine_band"] = control.fine_band
+            faces.append(row)
         for control in sequence(() if volume_controls is None else volume_controls, "volume_controls"):
             if not isinstance(control, _native.BoxSize):
                 raise ValueError("volume_controls must contain BoxSize controls")
@@ -496,7 +510,7 @@ def _retry_allowed(reason, report, route):
 def _native_options(options, size, recovery, seconds):
     result = {key: options[key] for key in ("assembly", "workers", "validation_workers", "min_size", "growth", "native_sizing", *_QUALITY_FIELDS, *_PLACEMENT_FIELDS, *_EXPERIMENTAL_FIELDS, *_BUDGETS, *_CONSTRUCTION_FIELDS, *_RESOURCE_FIELDS, *_FIDELITY_FIELDS, *_CURVATURE_FIELDS)}
     result.update(size=size, recovery=recovery, max_seconds=seconds,
-                  face_sizes=[_native.FaceSize(control["tag"], control["size"], growth=control["growth"])
+                  face_sizes=[_native.FaceSize(**control)
                               for control in options["face_sizes"]],
                   volume_controls=[_native.BoxSize(control["lower"], control["upper"], control["size"], growth=control["growth"])
                                    for control in options["volume_controls"]])

@@ -1,6 +1,6 @@
 # Python package releases
 
-Version `1.2.5` uses the same source and PyPI version and requires the release
+Version `1.2.6` uses the same source and PyPI version and requires the release
 qualification gates below. The matching GitHub release carries the publication
 receipts. The wheel matrix targets regular,
 64-bit CPython 3.12–3.15 on Windows x64/ARM64, Linux x64/ARM64 with glibc 2.28 or
@@ -32,7 +32,7 @@ The implementation passed all 55 compatibility jobs and seven native jobs in
 [PR #11](https://github.com/PAACS-Software/paacs-mesh/pull/11), followed by a local
 assembly of all 48 builder/consumer artifacts and strict Twine checks on all 20
 wheels. The [compatibility evidence](PYTHON_COMPATIBILITY.md#qualification-evidence)
-records those historical source identities and workflow runs. Version 1.2.5
+records those historical source identities and workflow runs. Version 1.2.6
 requires all compatibility combinations and native regression checks on its
 own versioned source. See [Python compatibility](PYTHON_COMPATIBILITY.md) for
 exact tags, NumPy versions, CAD SDK reuse and upstream runner references.
@@ -68,8 +68,8 @@ reserve its name beforehand. See [PyPI's setup instructions](https://docs.pypi.o
    a virtual merge rather than its reported head commit. The publication workflow
    repeats the wheel matrix; it does not replace this native regression gate.
 2. Create the new version tag and publish its GitHub release. For version
-   `1.2.5`, create tag `v1.2.5` and publish the GitHub release with
-   `prerelease=false`. The PyPI package uses version `1.2.5`.
+   `1.2.6`, create tag `v1.2.6` and publish the GitHub release with
+   `prerelease=false`. The PyPI package uses version `1.2.6`.
 3. Run **Publish Python package** from `main`, providing that release tag. The
    annotated tag must identify a commit on the history of the selected main
    revision. The tagged `VERSION.txt` determines the package version. Keep
@@ -79,7 +79,7 @@ For the separately checksummed PAACS source ZIP, run the following from the clea
 qualified tag checkout. The flag preserves the tracked source manifest:
 
 ```sh
-python scripts/package_source.py --preserve-source-manifest --output out/paacs-mesh-1.2.5.zip
+python scripts/package_source.py --preserve-source-manifest --output out/paacs-mesh-1.2.6.zip
 ```
 
 Attach that ZIP and its `.sha256` file to the matching public GitHub release.
@@ -132,10 +132,10 @@ this resume option does not retry or overwrite published package files.
 
 ## Installation
 
-When 1.2.5 is available on PyPI, install the pinned version.
+When 1.2.6 is available on PyPI, install the pinned version.
 
 ```sh
-python -m pip install paacs-mesh==1.2.5
+python -m pip install paacs-mesh==1.2.6
 ```
 
 To allow prereleases when selecting the newest available version:

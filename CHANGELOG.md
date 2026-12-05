@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.6 (local candidate)
+
+- Hold a local Tet4 target within a band around a trimmed STEP face, then grow to the global size by a ratio or over a specified distance. Save and replay the same profiles in a mesh recipe.
+- Reserve a minimum core thickness on supported wall-layer meshes. Fitting removes whole layers and reports the remaining clearance.
+
 ## 1.2.5 (local candidate)
 
 - Carry Prism6 layers across the tangent straight/arc/straight side walls of supported extruded rectangular elbows. Each CAD seam has a single shared set of mesh nodes.

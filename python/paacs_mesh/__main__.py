@@ -148,11 +148,16 @@ def _legacy(argv):
     parser.add_argument("--layer-count", type=int)
     parser.add_argument("--layer-growth", type=float)
     parser.add_argument("--fit-layers-to-gap", action="store_true",
-                        help="allow fewer complete layers on a uniform annular gap")
+                        help="fit complete layers within the available gap and minimum core thickness")
     parser.add_argument("--recovery", choices=("standard", "advanced"), default="standard")
     parser.add_argument("--assembly", choices=("preserve_parts", "conforming"), default="preserve_parts")
     parser.add_argument("--face-size", nargs=2, action="append", default=[],
                         metavar=("TAG", "SIZE"), help="refine a CAD face; repeat for more faces")
+    parser.add_argument("--face-size-distance", nargs=4, action="append", default=[],
+                        metavar=("TAG", "SIZE", "FINE_BAND", "DISTANCE"), help="blend to global size over DISTANCE mm")
+    parser.add_argument("--face-size-growth", nargs=4, action="append", default=[],
+                        metavar=("TAG", "SIZE", "FINE_BAND", "RATIO"), help="grow from the fine band up to global size")
+    parser.add_argument("--minimum-core-thickness", type=float, help="minimum remaining wall-layer core in mm")
     parser.add_argument("--size-box", nargs=7, type=float, action="append", default=[],
                         metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1", "SIZE"),
                         help="refine inside a box in mm; repeat for more regions")
@@ -194,6 +199,10 @@ def _legacy(argv):
         with _native_output_to_stderr():
             model = read_step(args.input)
             face_sizes = [FaceSize(tag=int(tag), size=float(size)) for tag, size in args.face_size]
+            face_sizes.extend(FaceSize(int(t), float(h), fine_band=float(b), transition_distance=float(d))
+                              for t, h, b, d in args.face_size_distance)
+            face_sizes.extend(FaceSize(int(t), float(h), fine_band=float(b), growth=float(g))
+                              for t, h, b, g in args.face_size_growth)
             volume_controls = [BoxSize(lower=tuple(box[:3]), upper=tuple(box[3:6]), size=box[6])
                                for box in args.size_box]
             mesh = model.mesh(args.size, recovery=args.recovery, assembly=args.assembly,
@@ -218,7 +227,7 @@ def _legacy(argv):
                               target_face=args.target_face, divisions=args.divisions, grading=args.grading,
                               wall_faces=args.wall_face, first_layer_height=args.first_layer_height,
                               layer_count=args.layer_count, layer_growth=args.layer_growth,
-                              fit_layers_to_gap=args.fit_layers_to_gap,
+                              fit_layers_to_gap=args.fit_layers_to_gap, minimum_core_thickness=args.minimum_core_thickness,
                               construction_effort=args.construction_effort,
                               **{name: getattr(args, name) for name in _CONSTRUCTION_LIMITS})
             if args.bundle_format is None:

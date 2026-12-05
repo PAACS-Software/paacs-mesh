@@ -234,9 +234,14 @@ def _selected_face_controls(model, values):
                 if size == 0:
                     raise ValueError("selected face size must be positive")
                 growth = entry[2] if len(entry) == 3 else None
-                growth = None if growth is None else number(growth, "selected face growth", minimum=1)
+                if isinstance(growth, dict):
+                    if set(growth) - {"growth", "fine_band", "transition_distance"}:
+                        raise ValueError("unknown face sizing profile option")
+                    profile = growth
+                else:
+                    profile = {"growth": growth}
                 selection.validate()
-                result.extend(_native.FaceSize(tag, size, growth=growth) for tag in selection.tags)
+                result.extend(_native.FaceSize(tag, size, **profile) for tag in selection.tags)
             except SelectionError:
                 raise
             except (TypeError, ValueError, OverflowError) as error:
@@ -326,7 +331,7 @@ class CadModel:
              dimension="volume", family="auto", method="auto", order=1,
              geometry="auto", source_face=None, target_face=None,
              divisions=None, grading=None, wall_faces=None, first_layer_height=None,
-             layer_count=None, layer_growth=None, fit_layers_to_gap=False):
+             layer_count=None, layer_growth=None, fit_layers_to_gap=False, minimum_core_thickness=None):
         """Generate an owned CAD mesh; lengths and sizes are in mm.
 
         The default produces a volume Tet4 mesh. Explicit family and method
@@ -335,10 +340,11 @@ class CadModel:
         this imported model.
 
         ``face_sizes`` contains native ``FaceSize`` controls. Alternatively,
-        ``selected_face_sizes`` accepts ``(FaceSelection, size)`` or
-        ``(FaceSelection, size, growth)`` entries, with the same ownership and
-        property guards as saved recipes. ``volume_controls`` contains BoxSize
-        regions. Spatial controls require one solid and an explicit
+        ``selected_face_sizes`` accepts ``(FaceSelection, size)`` entries.
+        An optional third entry sets a growth ratio or a profile dictionary
+        with ``fine_band`` and either ``growth`` or ``transition_distance``.
+        Distances use the closest point on the selected trimmed CAD face.
+        ``volume_controls`` contains BoxSize regions. Spatial controls require one solid and an explicit
         ``assembly="conforming"`` request; this method preserves the default
         ``preserve_parts`` assembly policy rather than changing it for controls.
 
@@ -414,7 +420,7 @@ class CadModel:
             raise ValueError("wall_faces must contain unique CAD face tags")
         boolean(fit_layers_to_gap, "fit_layers_to_gap")
         if (fit_layers_to_gap or any(value is not None for value in
-                (first_layer_height, layer_count, layer_growth))) and method != "wall-layers":
+                (first_layer_height, layer_count, layer_growth, minimum_core_thickness))) and method != "wall-layers":
             raise ValueError("layer settings require method='wall-layers'")
         if method == "wall-layers" and (first_layer_height is None or layer_count is None or layer_growth is None):
             raise ValueError("wall layers require first_layer_height, layer_count and layer_growth")
@@ -439,7 +445,7 @@ class CadModel:
             geometry=geometry, source_face=one_face(source_face, "source_face"),
             target_face=one_face(target_face, "target_face"), divisions=divisions, grading=grading,
             wall_faces=walls, first_layer_height=first_layer_height,
-            layer_count=layer_count, layer_growth=layer_growth, fit_layers_to_gap=fit_layers_to_gap,
+            layer_count=layer_count, layer_growth=layer_growth, fit_layers_to_gap=fit_layers_to_gap, minimum_core_thickness=minimum_core_thickness,
             **construction, **fidelity)
 
     def body_relations(self, pairs, *, distance_tolerance=1e-7, max_work=100000,

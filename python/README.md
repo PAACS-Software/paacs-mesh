@@ -4,6 +4,10 @@ PAACS Mesh imports STEP geometry, builds audited meshes and exports
 tagged VTK, MSH, MDPA, VOL, or native mesh archives. The Python package calls the C++ engine in
 process and bundles its CAD runtime.
 
+The 1.2.6 candidate refines selected CAD faces with a growth ratio or a fixed
+transition distance in millimetres. Both reach the global size. Fitted prism
+layers can reserve a specified thickness for the tetrahedral core.
+
 The 1.2.5 candidate extends Prism6 wall layers over the tangent face seams of a constant-section rectangular elbow. Select all three connected patches on either side, or both sides.
 
 Version 1.2.2 adds explicit STEP mesh choices including Tet10, Prism6 wall
@@ -26,7 +30,7 @@ and the native regression jobs in
 The [compatibility guide](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/PYTHON_COMPATIBILITY.md)
 records that evidence and the required release checks. Official releases are
 built and qualified from their own immutable tagged source before publication.
-The 1.2.5 candidate requires fresh qualification from its own source. The matching
+The 1.2.6 candidate requires fresh qualification from its own source. The matching
 GitHub release carries the publication receipts. Historical PR or earlier
 release results do not substitute for the versioned release checks.
 

@@ -139,12 +139,14 @@ def _sizing(report, achieved, faces):
             "min_size": sizing.get("requested_min_size"), "growth": sizing.get("growth"),
             "native_sizing": sizing.get("requested_native_sizing"),
             "face_sizes": [{"tag": item.get("tag"), "size": item.get("size"),
-                            "growth": item.get("requested_growth")} for item in face_controls],
+                            "growth": item.get("requested_growth"),
+                              **{k: item[k] for k in ("transition_distance", "fine_band") if k in item}} for item in face_controls],
             "volume_controls": [{key: item.get(key) for key in
                 ("kind", "lower", "upper", "size", "requested_growth")} for item in boxes]},
         "effective": {"minimum_target": sizing.get("min_size"), "global_target": sizing.get("global_size"),
             "face_targets": [{"tag": item.get("tag"), "size": item.get("effective_size"),
-                              "growth": item.get("growth")} for item in face_controls],
+                              "growth": item.get("growth"),
+                              **{k: item[k] for k in ("transition_distance", "fine_band") if k in item}} for item in face_controls],
             "volume_targets": [{key: item.get(key) for key in
                 ("kind", "lower", "upper", "effective_size", "growth")} for item in boxes],
             "resolved_routing": report.get("effective_policy"), "sizing_completion_certificate": "unavailable"},

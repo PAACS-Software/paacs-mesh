@@ -94,6 +94,49 @@ void writeEngineeringSteps(const std::filesystem::path &directory) {
                 part.name + ": imported volume");
     }
 }
+// A two-solid partial-contact fixture for interface qualification.
+void writeContactPad(const std::filesystem::path& path) {
+    require(!std::filesystem::exists(path), "refusing to overwrite the contact fixture");
+    TopoDS_Compound assembly;
+    BRep_Builder builder;
+    builder.MakeCompound(assembly);
+    builder.Add(assembly,BRepPrimAPI_MakeBox(6.,4.,1.).Shape());
+    builder.Add(assembly,BRepPrimAPI_MakeBox(gp_Pnt(2.,1.,1.),2.,1.,1.).Shape());
+    STEPControl_Writer writer;
+    require(writer.Transfer(assembly,STEPControl_AsIs)==IFSelect_RetDone &&
+            writer.Write(path.string().c_str())==IFSelect_RetDone,"pad STEP write");
+    const auto imported=geo::importOcctCad(path);
+    require(imported.imported() && imported.solids==2 && std::abs(imported.cadVolume-26)<1e-8,
+            "pad STEP solids and volume");
+}
+// Original extruded mounting bracket: a concave quarter-circle root fillet and a through-bore.
+void writeSizingBrackets(const std::filesystem::path& directory) {
+    constexpr double r = .6, bore = .65, height = 1.;
+    BRepBuilderAPI_MakeWire wire;
+    const auto pt = [](double x, double y) { return gp_Pnt(x, y, 0); };
+    const auto line = [&](gp_Pnt a, gp_Pnt b) { wire.Add(BRepBuilderAPI_MakeEdge(a,b).Edge()); };
+    line(pt(0,0),pt(6,0)); line(pt(6,0),pt(6,1.6)); line(pt(6,1.6),pt(3,1.6));
+    wire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(pt(3,1.6),
+        pt(3-r/std::sqrt(2.),2.2-r/std::sqrt(2.)),pt(2.4,2.2)).Value()).Edge());
+    line(pt(2.4,2.2),pt(2.4,3)); line(pt(2.4,3),pt(0,3)); line(pt(0,3),pt(0,0));
+    const auto blank=BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Vec(0,0,height)).Shape();
+    auto hole=BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1.2,1.45,-1),gp_Dir(0,0,1)),bore,height+2).Shape();
+    const auto bracket=BRepAlgoAPI_Cut(blank,hole).Shape();
+    gp_Trsf placement;
+    placement.SetRotation(gp_Ax1(gp_Pnt(2,-3,5),gp_Dir(1,2,-3)),.61);
+    const auto expected=height*(6*1.6+2.4*1.4+r*r*(1-std::numbers::pi/4)-std::numbers::pi*bore*bore);
+    std::filesystem::create_directories(directory);
+    for (bool rotated : {false,true}) {
+        const auto path=directory/(rotated?"rotated_sizing_bracket.step":"sizing_bracket.step");
+        require(!std::filesystem::exists(path),"refusing to overwrite a STEP fixture");
+        STEPControl_Writer writer;
+        const auto shape=rotated?BRepBuilderAPI_Transform(bracket,placement,true).Shape():bracket;
+        require(writer.Transfer(shape,STEPControl_AsIs)==IFSelect_RetDone &&
+                writer.Write(path.string().c_str())==IFSelect_RetDone,"bracket STEP write");
+        const auto imported=geo::importOcctCad(path);
+        require(imported.imported() && std::abs(imported.cadVolume-expected)<1e-8,"bracket STEP volume");
+    }
+}
 // Extruded fluid passage with a rectangular cross section and two tangent
 // straight leads. Keep the original CAD seams at both ends of the bend.
 void writeEngineeringElbows(const std::filesystem::path &directory) {
@@ -165,6 +208,8 @@ int main(int argc, char **argv) {
                      ("paacs-cad-" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
+        if (argc == 3 && std::string(argv[1]) == "--sizing-brackets") { writeSizingBrackets(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--engineering-elbows") {
             writeEngineeringElbows(argv[2]);
             return 0;

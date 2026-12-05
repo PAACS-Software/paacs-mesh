@@ -104,3 +104,33 @@ The independent MDPA and VOL readers also checked meshes at 0.65 mm with
 the default volume tolerance. For the two selected walls this gives 504 Prism6
 and 504 Tet4. The STEP regression tests compare shared node triples at every
 layer/core interface and common node IDs across the four cylindrical-wall seams.
+
+## Local face sizing and prism core clearance
+
+Run `python benchmarks/qualify_feature_sizing.py --output feature-sizing.json`
+with the candidate wheel installed. It imports the project-authored STEP
+bracket and its obliquely rotated copy, audits the finished Tet4 meshes,
+checks all CAD boundary groups and body tags, and measures unique triangle
+edge lengths on each named feature from the written archive.
+
+Both profiles use a 0.17 mm target on the 0.65 mm radius bore and 0.60 mm
+radius root fillet, with a 0.10 mm fine band. The global target is 0.90 mm.
+The growth run uses 1.55, and the distance run transitions over 1.10 mm.
+
+| Rotated bracket | Tet4 | Bore median edge (mm) | Fillet median edge (mm) | Far end median edge (mm) |
+|---|---:|---:|---:|---:|
+| Uniform 0.90 mm | 1,111 | 0.239 | 0.200 | 0.538 |
+| Growth 1.55 | 5,797 | 0.166 | 0.160 | 0.538 |
+| Distance 1.10 mm | 4,789 | 0.166 | 0.160 | 0.538 |
+| Uniform 0.17 mm | 19,985 | 0.166 | 0.160 | 0.166 |
+
+The corresponding Tet4 counts on the original placement were 1,164, 5,778,
+4,702 and 20,184. Both locally refined meshes in each placement were within
+0.12% of the analytical CAD volume. These counts and medians describe this
+fixture and these parameters.
+
+For the 0.18 mm passage, a three-layer request with 0.04 mm first height and
+1.2 growth leaves 0.004 mm between the fitted two-layer stacks. Requesting
+a minimum core thickness of 0.05 mm keeps one full layer per side and leaves
+0.10 mm. Requesting 0.100001 mm refuses the mesh. The same checks cover a
+rotated constant-section elbow and a concentric thin-walled tube.

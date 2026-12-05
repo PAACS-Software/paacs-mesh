@@ -122,6 +122,54 @@ Two compatible axis-aligned blocks can use one mapped recipe with
 face. The common interface shares node IDs and retains both original body
 classifications on the volume cells.
 
+## Feature refinement
+
+On a single STEP solid, select the actual faces containing the feature and
+supply a local target in millimetres. A positive growth ratio above one
+increases the target until it reaches the global size. A ratio of one keeps
+the local size everywhere. Each control uses the shortest distance to its
+trimmed face. Where controls overlap, the smallest requested size wins.
+
+```python
+import paacs_mesh as pm
+
+part = pm.read_step("tests/fixtures/cad/engineering/sizing_bracket.step")
+bore = part.select_faces(surface="cylinder", radius=(.64, .66), expect=1)
+fillet = part.select_faces(surface="cylinder", radius=(.59, .61), expect=1)
+mesh = part.mesh(.9, assembly="conforming", selected_face_sizes=[
+    (bore, .17, {"growth": 1.55, "fine_band": .1}),
+    (fillet, .17, {"transition_distance": 1.1, "fine_band": .1}),
+])
+```
+
+Both profiles hold the .17 mm target through the first .1 mm. Outside that
+band, ratio `g` increases the target by `2(g - 1)/(g + 1)` millimetres per
+millimetre of distance. The fixed-distance profile reaches .9 mm exactly
+1.2 mm from its face. Each field then stays at .9 mm. To preview a profile
+before meshing, call `pm.FaceSize(bore.tags[0], .17, growth=1.55,
+fine_band=.1).target_at_distance(.5, .9)`. Actual element edges also reflect
+curvature and connectivity.
+
+On supported prism-layer meshes, set `minimum_core_thickness` to reserve
+space beyond the final prism layer. The clearance is measured along the
+supported layer columns, or radially on a tube. With `fit_layers_to_gap=True`
+the mesher keeps the largest whole-layer count that fits. It preserves the
+first height and growth ratio. If even the first layer would consume the
+reserve, meshing returns `layers_consume_core`. With fitting disabled, all
+requested layers must fit.
+
+```python
+duct = pm.read_step("tests/fixtures/cad/engineering/tight_passage.step")
+walls = duct.mesh(.65, family="mixed", method="wall-layers", wall_faces=[5, 6],
+                  first_layer_height=.04, layer_growth=1.2, layer_count=3,
+                  fit_layers_to_gap=True, minimum_core_thickness=.05)
+print(walls.report["wall_layers"]["achieved_core_thickness"])  # 0.10 mm
+```
+
+Both CLIs accept repeatable `--face-size-growth TAG SIZE BAND RATIO` and
+`--face-size-distance TAG SIZE BAND DISTANCE`, and `--minimum-core-thickness MM`
+for wall layers.
+
 ## Command line
 
 ```sh

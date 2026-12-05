@@ -32,6 +32,12 @@ void require(bool condition, Reason reason) {
         throw Refusal{reason};
 }
 
+// A decimal STEP gap and a layer sum can round on opposite sides of an
+// exact clearance equality. This allowance applies only to the requested floor.
+bool meetsCoreMinimum(double remaining, double minimum, double gap) {
+    return remaining >= minimum || minimum - remaining <= 8 * std::numeric_limits<double>::epsilon() * gap;
+}
+
 struct Work {
     const OcctPrismLayerOptions& options;
     std::uint64_t used = 0;
@@ -543,9 +549,14 @@ void planarLayers(const OcctModel &model, const GSolid &solid, Work &work,
     const auto consumed = [&](unsigned l) {
         return schedule.offsets[l] * (1 / cos0 + (both ? 1 / cos1 : 0));
     };
-    while (o.fitLayersToGap && count && consumed(count) >= minGap * (1 - 1e-12))
+    const auto fits = [&](unsigned n) {
+        const double remaining = minGap - consumed(n);
+        return consumed(n) < minGap * (1 - 1e-12) && meetsCoreMinimum(remaining, o.minimumCoreThickness, minGap);
+    };
+    while (o.fitLayersToGap && count && !fits(count))
         --count;
-    require(count > 0 && consumed(count) < minGap * (1 - 1e-12), Reason::LayersConsumeCore);
+    require(count > 0 && fits(count), Reason::LayersConsumeCore);
+    out.achievedCoreThickness = minGap - consumed(count);
     const auto steps = [&](double distance) {
         const double n = std::ceil(distance / o.targetSize);
         require(std::isfinite(n) && n <= 1000000, Reason::BudgetExceeded);
@@ -672,10 +683,14 @@ void elbowLayers(const OcctModel &model, const GSolid &solid, Work &work,
     require(schedule.planned, Reason::BudgetExceeded);
     const int sides = int(selected[0]) + int(selected[1]);
     auto count = o.layers;
-    while (o.fitLayersToGap && count && sides * schedule.offsets[count] >= strip.gap * (1 - 1e-12))
-        --count;
-    require(count && sides * schedule.offsets[count] < strip.gap * (1 - 1e-12),
-            Reason::LayersConsumeCore);
+    out.gapFaces = {strip.side[0][1].face, strip.side[1][1].face};
+    out.minimumColumnGap = strip.gap;
+    const auto fits = [&](unsigned n) {
+        const double used = sides * schedule.offsets[n];
+        return used < strip.gap * (1 - 1e-12) && meetsCoreMinimum(strip.gap - used, o.minimumCoreThickness, strip.gap);
+    };
+    while (o.fitLayersToGap && count && !fits(count)) --count;
+    require(count && fits(count), Reason::LayersConsumeCore);
     auto divisions = [](double n) {
         require(std::isfinite(n) && n <= 1000000, Reason::BudgetExceeded);
         return std::max(1, int(std::ceil(n)));
@@ -702,8 +717,7 @@ void elbowLayers(const OcctModel &model, const GSolid &solid, Work &work,
     const double half = std::sin(strip.angle / (4 * steps[1]));
     out.chordErrorBound = 2 * strip.radius * half * half;
     require(out.chordErrorBound <= chord, Reason::GeometryTolerance);
-    out.gapFaces = {strip.side[0][1].face, strip.side[1][1].face};
-    out.minimumColumnGap = strip.gap;
+    out.achievedCoreThickness = residual;
     auto region = [&](int i) { return i < steps[0] ? 0 : i < steps[0] + steps[1] ? 1 : 2; };
     mesh::Mesh mixed;
     auto counts = reserveDuctGrid(nu, nv, lower, core, upper, work, mixed);
@@ -813,11 +827,13 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
                                         mesh::Mesh& destination) noexcept {
     OcctPrismLayerOutcome out;
     out.requestedLayers = o.layers;
+    out.requestedCoreThickness = o.minimumCoreThickness;
     Work work{o};
     try {
         require(o.targetSize > 0 && std::isfinite(o.targetSize) && o.layers > 0 &&
             o.firstLayerThickness > 0 && std::isfinite(o.firstLayerThickness) &&
             o.growthRatio >= 1 && std::isfinite(o.growthRatio) && o.threads >= 1 && o.threads <= 1024 &&
+            o.minimumCoreThickness >= 0 && std::isfinite(o.minimumCoreThickness) &&
             o.maximumChordError >= 0 && std::isfinite(o.maximumChordError) &&
             o.maximumRelativeVolumeError > 0 && o.maximumRelativeVolumeError < 1 &&
             !o.wallFaceTags.empty() && o.wallFaceTags.size() <= 6, Reason::InvalidRequest);
@@ -882,8 +898,13 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
                 core.innerRadius += thickness;
             return core;
         };
-        const auto hasCore = [roundoff](const algo::PrimitiveShape& core) {
-            return core.radius - core.innerRadius > roundoff;
+        if (kind == algo::PrimitiveKind::Tube) {
+            out.minimumColumnGap = shape.radius - shape.innerRadius;
+            out.gapFaces = {body.faceTags.at(1), body.faceTags.at(4)};
+        }
+        const auto hasCore = [&](const algo::PrimitiveShape& core) {
+            const auto clearance = core.radius - core.innerRadius;
+            return clearance > roundoff && meetsCoreMinimum(clearance, o.minimumCoreThickness, shape.radius - shape.innerRadius);
         };
 
         algo::LayerScheduleRequest layerRequest;
@@ -893,7 +914,7 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
         layerRequest.maximumAllowedGrowth = o.growthRatio;
         layerRequest.totalDepth = 0;
         layerRequest.maximumBytes = std::min(layerRequest.maximumBytes, o.maximumWorkingBytes);
-        if (o.fitLayersToGap && kind == algo::PrimitiveKind::Tube) {
+        if (o.fitLayersToGap && (kind == algo::PrimitiveKind::Tube || o.minimumCoreThickness > 0)) {
             require(o.layers <= layerRequest.maximumLayers, Reason::BudgetExceeded);
             long double depth = 0, width = o.firstLayerThickness;
             layerRequest.wallLayers = 0;
@@ -916,6 +937,7 @@ OcctPrismLayerOutcome meshOcctPrismLayers(const OcctModel& model, const OcctPris
         require(schedule.planned, Reason::InvalidRequest);
         const auto coreShape = coreAtDepth(schedule.wallThickness);
         require(hasCore(coreShape), Reason::LayersConsumeCore);
+        out.achievedCoreThickness = coreShape.radius - coreShape.innerRadius;
         for (auto& report : patches) {
             report.layers = schedule.wallLayers;
             report.minimumFirstLayerThickness = report.minimumTotalThickness = infinity;

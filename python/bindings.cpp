@@ -144,7 +144,8 @@ Vec3 point3(const py::object& value, const char* name) {
 struct FaceSize {
     int tag;
     double size;
-    std::optional<double> growth;
+    std::optional<double> growth, transition;
+    double band;
 };
 struct BoxSize {
     Vec3 lower, upper;
@@ -152,11 +153,18 @@ struct BoxSize {
     std::optional<double> growth;
 };
 
-FaceSize faceSize(const py::object& tag, const py::object& size, const py::object& growth) {
+FaceSize faceSize(const py::object& tag, const py::object& size, const py::object& growth,
+                  const py::object& transitionDistance, const py::object& fineBand) {
     const auto integer = positiveInteger(tag, "tag");
     if (integer > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
         throw py::value_error("tag exceeds the native face-tag range");
-    return {static_cast<int>(integer), positiveNumber(size, "size"), optionalGrowth(growth)};
+    const double band = finiteNumber(fineBand, "fine_band");
+    if (band < 0) throw py::value_error("fine_band must be nonnegative");
+    if (!growth.is_none() && !transitionDistance.is_none())
+        throw py::value_error("choose either growth or transition_distance for a face");
+    std::optional<double> transition;
+    if (!transitionDistance.is_none()) transition = positiveNumber(transitionDistance, "transition_distance");
+    return {static_cast<int>(integer), positiveNumber(size, "size"), optionalGrowth(growth), transition, band};
 }
 
 BoxSize boxSize(const py::object& lower, const py::object& upper,
@@ -212,6 +220,11 @@ struct SizingRequest {
             control["effective_size"] = std::max(minimum, face.size);
             control["growth"] = face.growth.value_or(growth);
             control["requested_growth"] = py::cast(face.growth);
+            if (face.band > 0) control["fine_band"] = face.band;
+            if (face.transition) {
+                control["growth"] = py::none();
+                control["transition_distance"] = *face.transition;
+            }
             faceReports.append(std::move(control));
         }
         for (const auto& box : boxes) {
@@ -810,6 +823,8 @@ struct MeshResult {
             py::dict layerReport;
             layerReport["reason"] = geo::occtPrismLayerReasonName(layers.reason);
             layerReport["requested_layers"] = layers.requestedLayers;
+            layerReport["requested_core_thickness"] = layers.requestedCoreThickness;
+            if (layers.published) layerReport["achieved_core_thickness"] = layers.achievedCoreThickness;
             layerReport["layers_reduced"] = layers.layersReduced;
             if (layers.minimumColumnGap > 0) {
                 layerReport["gap_faces"] = layers.gapFaces;
@@ -1291,7 +1306,7 @@ struct CadModel {
         unsigned order, const std::string& mapping, const py::object& sourceFace,
         const py::object& targetFace, const py::object& divisions, const py::object& grading,
         const py::tuple& wallFaces, const py::object& firstLayerHeight,
-        const py::object& layerCount, const py::object& layerGrowth, bool fitLayersToGap) {
+        const py::object& layerCount, const py::object& layerGrowth, bool fitLayersToGap, const py::object& minimumCore) {
         if(resourcePolicy!="normal"&&resourcePolicy!="bounded")
             throw py::value_error("resource_policy must be 'normal' or 'bounded'");
         auto options=resourcePolicy=="normal"?geo::normalNativeCadMeshOptions():geo::NativeCadMeshOptions{};
@@ -1327,6 +1342,7 @@ struct CadModel {
         }
         geo::OcctPrismLayerOptions layers;
         layers.fitLayersToGap = fitLayersToGap;
+        if (!minimumCore.is_none()) layers.minimumCoreThickness = positiveNumber(minimumCore, "minimum_core_thickness");
         if (wallFaces.size() > 10'000) throw py::value_error("too many CAD wall faces");
         for (auto tag : wallFaces) {
             if (tag.is_none()) throw py::value_error("wall faces require positive CAD tags");
@@ -1419,6 +1435,9 @@ struct CadModel {
                 throw py::type_error("native_sizing must be bool or None");
             sizing.requestedNative = nativeSizing.cast<bool>();
         }
+        if (sizing.requestedNative == false && std::ranges::any_of(sizing.faces,
+                [](const FaceSize& f){return f.transition.has_value() || f.band > 0;}))
+            throw py::value_error("distance and fine_band controls require native spatial sizing");
         if (sizing.requestedNative == false && !sizing.boxes.empty())
             throw py::value_error("volume_controls require native_sizing=True or None");
         if (sizing.requestedNative == false) {
@@ -1430,7 +1449,7 @@ struct CadModel {
         options.useSpatialSizing = sizing.native;
         options.minimumSize = sizing.minimum;
         for (const auto& face : sizing.faces)
-            options.faceSizes.push_back({face.tag, face.size, face.growth.value_or(sizing.growth)});
+            options.faceSizes.push_back({face.tag, face.size, face.growth.value_or(sizing.growth), face.band, face.transition.value_or(0)});
         for (const auto& box : sizing.boxes)
             options.sizeBoxes.push_back({box.lower, box.upper, box.size, box.growth.value_or(sizing.growth)});
         if (recovery == "standard") options.recoveryMode = geo::NativeCadRecoveryMode::Standard;
@@ -1464,7 +1483,7 @@ struct CadModel {
                 throw py::value_error("max_seconds exceeds the native clock range");
         }
         auto result = std::make_unique<MeshResult>();
-        if (!selection.isDefault() || options.hex || !layers.wallFaceTags.empty() || layers.fitLayersToGap)
+        if (!selection.isDefault() || options.hex || !layers.wallFaceTags.empty() || layers.fitLayersToGap || layers.minimumCoreThickness > 0)
             result->selection = selection;
         result->source = source;
         result->sourceSha256 = sourceSha256;
@@ -1737,7 +1756,21 @@ PYBIND11_MODULE(_native, m) {
           "Compare a PAACS VTK, MSH, MDPA or VOL file to its native mesh archive.");
     py::class_<FaceSize>(m, "FaceSize", "Read-only CAD face sizing control, in millimetres.")
         .def(py::init(&faceSize), py::arg("tag"), py::arg("size"), py::kw_only(),
-             py::arg("growth") = py::none())
+             py::arg("growth") = py::none(), py::arg("transition_distance") = py::none(), py::arg("fine_band") = 0.)
+        .def("target_at_distance", [](const FaceSize& f, const py::object& distance,
+                const py::object& globalSize, const py::object& minSize, const py::object& defaultGrowth) {
+            const double d = finiteNumber(distance, "distance");
+            const double h = positiveNumber(globalSize, "global_size");
+            const double floor = finiteNumber(minSize, "min_size");
+            const double growth = growthNumber(defaultGrowth, "default_growth");
+            if (d < 0 || floor < 0 || floor > h || f.size > h)
+                throw py::value_error("distance and min_size must be nonnegative and local targets must fit global_size");
+            return geo::CadFaceSizeControl{f.tag, f.size, f.growth.value_or(growth),
+                f.band, f.transition.value_or(0)}.targetAtDistance(d, h, floor);
+        }, py::arg("distance"), py::arg("global_size"), py::kw_only(), py::arg("min_size")=0.,
+           py::arg("default_growth")=1.3, "Evaluate this face's requested target at a trimmed-face distance in mm.")
+        .def_readonly("transition_distance", &FaceSize::transition)
+        .def_readonly("fine_band", &FaceSize::band)
         .def_readonly("tag", &FaceSize::tag)
         .def_readonly("size", &FaceSize::size)
         .def_readonly("growth", &FaceSize::growth);
@@ -1877,7 +1910,7 @@ PYBIND11_MODULE(_native, m) {
              py::arg("divisions") = py::none(), py::arg("grading") = py::none(),
              py::arg("wall_faces") = py::tuple(), py::arg("first_layer_height") = py::none(),
              py::arg("layer_count") = py::none(), py::arg("layer_growth") = py::none(),
-             py::arg("fit_layers_to_gap") = false);
+             py::arg("fit_layers_to_gap") = false, py::arg("minimum_core_thickness") = py::none());
     m.def("read_step", &readStep, py::arg("path"), py::kw_only(), py::arg("max_file_bytes") = py::none(), py::arg("names") = true, py::arg("retain_source") = false);
     bindExperimentalBoundary(m);
 }

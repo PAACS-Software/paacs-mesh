@@ -50,3 +50,22 @@ and volume match the reference elbow, but its lead meets the bend at an angle.
 The wall-layer method must refuse this shape.
 The eighth_turn_elbow.step and return_elbow.step fixtures use 45- and 180-degree
 bends. Their analytical volumes are 1.2 (4 + 3 pi / 4) and 1.2 (4 + 3 pi).
+
+## Bore and fillet sizing
+
+Run `paacs-occt-corpus --sizing-brackets DIR` to generate `sizing_bracket.step`
+and `rotated_sizing_bracket.step`. Each is a 1 mm extrusion of an L-shaped
+section with a 0.60 mm concave root fillet and a 0.65 mm radius through-bore.
+The generator checks the analytic material volume after STEP reimport.
+The [feature sizing benchmark](../../../../benchmarks/qualify_feature_sizing.py)
+compares two local profiles with global coarse and fine meshes in each placement.
+
+## Partial contact
+
+Run `paacs-occt-corpus --contact-pad PATH.step` to generate `contact_pad.step`.
+A 2 × 1 × 1 mm pad sits on the central portion of a 6 × 4 × 1 mm plate.
+The two solids have 26 mm³ of material and a 2 mm² mating patch.
+PAACS identifies the face contact and audits the parts independently.
+A conforming mapped request returns `unresolved_body_interface` because the
+plate face spans beyond the pad. This fixture is a reference for future
+partial-face imprinting and shared-node checks.
