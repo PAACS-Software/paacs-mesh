@@ -81,20 +81,30 @@ struct CadHexControl {
     bool quadratic = false;
     bool curved = false;
 };
+// Measurements from the exact bounds of two independently certified STEP boxes.
+struct NativeCadBoxInterface {
+    std::array<int, 2> bodyTags{};
+    const char* relation = "unresolved";
+    double gap = 0, overlapVolume = 0; // millimetres and cubic millimetres
+};
 struct NativeCadHexReport {
     CadHexMethod method = CadHexMethod::Mapped;
     int sourceFaceTag = -1, targetFaceTag = -1;
     // For a pair, a zero axis indicates different inferred counts.
     std::array<std::uint32_t, 3> actualDivisions{};
     std::uint64_t interfaceQuads = 0;
+    double interfaceArea = 0; // summed matched Quad4 area, in square millimetres
     std::array<int, 2> interfaceFaceTags{-1, -1};
     bool curved = false;
     std::optional<algo::Hex27Outcome> elevation;
+    std::optional<NativeCadBoxInterface> boxInterface;
+    std::uint64_t interfaceCornerNodes = 0;
 };
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
     // Strict Hex8/Hex27 on an affine block, two compatible axis-aligned
-    // blocks with a full shared face, one straight annulus or a planar polygonal sweep.
+    // blocks with a full shared face or contained Hex8 footprint, one straight
+    // annulus or a planar polygonal sweep.
     // Requires HexDominant elements and ConformingDomain assembly policy.
     std::optional<CadHexControl> hex;
     // IndependentParts preserves every original solid and its distinct nodes.

@@ -118,9 +118,46 @@ addition to the whole-cell Jacobians. The default Hex27 geometry follows the
 linear Hex8 map.
 
 Two compatible axis-aligned blocks can use one mapped recipe with
-`assembly="conforming"`. Their quad grids must match across a full shared
-face. The common interface shares node IDs and retains both original body
-classifications on the volume cells.
+`assembly="conforming"`. A full-face join needs matching quad grids.
+For a rectangular pad on a larger planar face, including one flush with an
+edge or corner, automatic Hex8 sizing splits the plate at the pad edges and uses the same nodes
+on the shared patch. Both solids retain their original body tags, and
+the exposed portion of the plate retains its original face tag.
+
+```python
+part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
+mesh = part.mesh(.7, family="hex", method="mapped", assembly="conforming")
+interface = mesh.report["hex"]
+print(interface["interface_quads"], interface["interface_area"])  # 6, 2.0 mm²
+```
+
+`interface_face_tags` identifies both original CAD faces in body order.
+The shared quads are internal faces of the Hex8 cells. Only the exterior
+quads appear in the boundary mesh. A positive gap, overlapping material,
+or a pad that overhangs the plate returns `unresolved_body_interface`. For
+two certified axis-aligned boxes, `hex.cad_interface` in the meshing report
+identifies the bodies, geometric relation, shortest gap in mm and material
+overlap in mm³. These measurements are also available on
+`MeshingError.report["hex"]["cad_interface"]` when a join is refused.
+Explicit divisions, nonuniform grading, and quadratic order on a contained
+patch return `unsupported_control`.
+
+### Verify shared faces after saving
+
+Run `paacs-mesh audit pad.paacsmesh --interfaces --require-boundary` with the
+native CLI, or `pm.audit_archive("pad.paacsmesh", interfaces=True, require_boundary=True)`
+in Python. The same option is available on `mesh.audit()`. Each row in
+`interfaces` identifies two volume body tags and gives their shared face
+count, distinct shared node count, area in squared mesh units and number of
+faces with opposite winding. On the 0.7 mm flush-corner fixture, the row
+contains six shared faces, twelve shared nodes and 2 mm² of contact.
+
+The audit reconstructs tagged linear faces from node IDs. Coincident faces
+with separate nodes produce no row. A warped quad uses the two triangles
+along the diagonal through its lowest node ID. An empty list means the scan
+found no shared faces between distinct tagged bodies. A null value means
+the scan was unavailable, including for quadratic elements. The geometry
+measurements for gaps and overlaps require the original STEP model.
 
 ## Feature refinement
 

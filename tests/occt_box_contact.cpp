@@ -52,6 +52,23 @@ geo::NativeCadImportOutcome pair(Vec3 at, const TopoDS_Shape& first = BRepPrimAP
     builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(at.x,at.y,at.z),1,1,1).Shape());
     return geo::detail::OcctModelAccess::fromShape(compound);
 }
+geo::NativeCadImportOutcome containedPair(int normal, bool padFirst, bool below,
+                                          double padX = -1., double padY = -1.) {
+    // Rotate the box dimensions exactly into each Cartesian orientation.
+    auto box = [normal](std::array<double,3> corner, std::array<double,3> span) {
+        const int a = (2 - normal + 3) % 3;
+        return BRepPrimAPI_MakeBox(gp_Pnt(corner[a], corner[(a+1)%3], corner[(a+2)%3]),
+                                  span[a], span[(a+1)%3], span[(a+2)%3]).Shape();
+    };
+    const auto plate = box({-3.,-2.,0.}, {6.,4.,1.});
+    const auto pad = box({padX,padY,below ? -1. : 1.}, {2.,1.,1.});
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    builder.Add(compound, padFirst ? pad : plate);
+    builder.Add(compound, padFirst ? plate : pad);
+    return geo::detail::OcctModelAccess::fromShape(compound);
+}
 struct View final : geo::Model {
     const geo::OcctModel& model; const geo::GSolid* body;
     std::vector<const geo::GFace*> fs; std::vector<const geo::GEdge*> es; std::vector<const geo::GVertex*> vs;
@@ -141,6 +158,58 @@ int main() {
         const auto joinedBytes = bytes(joined);
         require(snapshot(*full.model) == sourceBefore, "mapped join modified source CAD");
 
+        auto pad = pair({1,1,1}, BRepPrimAPI_MakeBox(4,3,1).Shape());
+        auto footprintOptions = options;
+        footprintOptions.allowContainedFace = true;
+        const auto footprint = admitOcctBoxFaceContact(*pad.model,1,2,footprintOptions);
+        const auto reverseFootprint = admitOcctBoxFaceContact(*pad.model,2,1,footprintOptions);
+        require(footprint.admitted && reverseFootprint.admitted && footprint.sourceImmutabilityVerified &&
+                footprint.footprint.hostBodyTag == 1 && reverseFootprint.footprint.hostBodyTag == 1 &&
+                footprint.footprint.normalAxis == 2 && same(footprint.footprint.lower,{1,1,1}) &&
+                same(footprint.footprint.upper,{2,2,1}) && footprint.nativeSkinArea == 1 &&
+                footprint.footprint.faceTags[0] == reverseFootprint.footprint.faceTags[1] &&
+                footprint.footprint.faceTags[1] == reverseFootprint.footprint.faceTags[0],
+                "contained footprint retains exact limits and original side tags in either body order");
+        require(!admitOcctBoxFaceContact(*pad.model,1,2,options).admitted,
+                "full-face-only contact policy remains strict");
+
+        geo::NativeCadMeshOptions imprinted;
+        imprinted.elements = algo::PrimitiveElements::HexDominant;
+        imprinted.hex.emplace();
+        imprinted.geometry.targetSize = .7;
+        for (int normal = 0; normal < 3; ++normal) {
+            for (bool below : {false, true}) {
+                for (bool padFirst : {false, true}) {
+                    for (const auto [x,y] : {std::pair{-1.,-1.}, std::pair{-3.,-1.}, std::pair{1.,1.}}) {
+                        auto assembly = containedPair(normal, padFirst, below, x, y);
+                        const auto originalShape = snapshot(*assembly.model);
+                        mesh::Mesh output;
+                        const auto mesh = geo::meshNativeCad(*assembly.model, imprinted, output);
+                        require(mesh.published && mesh.audit.valid && mesh.hex && mesh.hex->interfaceQuads == 6 &&
+                                mesh.hex->interfaceCornerNodes == 12 && std::abs(mesh.hex->interfaceArea - 2) < 1e-12 &&
+                                std::abs(mesh.quality.totalVolume - 26) < 1e-10 &&
+                                snapshot(*assembly.model) == originalShape,
+                                "contained, edge and corner pads share an audited patch in every orientation and order");
+                    }
+                }
+            }
+        }
+        for (double dz : {.01, -.01, 1e-8, -1e-8}) {
+            for (const auto [x,y] : {std::pair{1.,1.}, std::pair{0.,1.}, std::pair{3.,2.}}) {
+                const auto displaced = pair({x,y,1+dz}, BRepPrimAPI_MakeBox(4,3,1).Shape());
+                const auto refused = geo::meshNativeCad(*displaced.model, imprinted, joined);
+                require(!refused.published && refused.reason == geo::NativeCadMeshReason::UnresolvedBodyInterface &&
+                        refused.destinationUnchanged && bytes(joined) == joinedBytes && refused.hex &&
+                        refused.hex->boxInterface && refused.hex->interfaceQuads == 0,
+                        "a measured gap or material overlap preserves the destination at every pad position");
+            }
+        }
+        auto limitedGrid = imprinted;
+        limitedGrid.geometry.maximumNodes = 3;
+        const auto smallBudget = geo::meshNativeCad(*pad.model, limitedGrid, joined);
+        require(!smallBudget.published && smallBudget.reason == geo::NativeCadMeshReason::BudgetExceeded &&
+                smallBudget.destinationUnchanged && bytes(joined) == joinedBytes,
+                "imprint grid budgets are checked before publication");
         auto partial = pair({1,.5,0});
         const auto partialBefore=snapshot(*partial.model);
         const auto partialResult=admitOcctBoxFaceContact(*partial.model,1,2,options);

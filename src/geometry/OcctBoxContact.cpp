@@ -6,6 +6,7 @@
 #include "OcctBoxContact.hpp"
 #include "OcctModelInternal.hpp"
 #include "paacs/predicates/Predicates.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepGProp.hxx>
@@ -124,6 +125,7 @@ struct Box {
     double cadVolume = 0;
     std::array<const GVertex*, 8> corners{};
     std::set<int> faceTags;
+    std::array<int, 6> sideTags{};
     TopoDS_Shape native;
 };
 Box certify(const OcctModel& model, int tag, Context& context) {
@@ -195,7 +197,9 @@ Box certify(const OcctModel& model, int tag, Context& context) {
         const auto at = coord(descriptor->origin, normalAxis);
         const bool high = std::abs(at - coord(result.upper, normalAxis)) < std::abs(at - coord(result.lower, normalAxis));
         need(std::abs(at - coord(high ? result.upper : result.lower, normalAxis)) <= model.tolerance(2, faceTag), Reason::UnsupportedBody);
-        need(sides.insert(2 * normalAxis + high).second, Reason::UnsupportedBody);
+        const int side = 2 * normalAxis + high;
+        need(sides.insert(side).second, Reason::UnsupportedBody);
+        result.sideTags[side] = faceTag;
     }
     const double expected = span.x * span.y * span.z;
     need(std::isfinite(expected) && expected > 0 && std::abs(expected - result.cadVolume) <= expected * 1e-10, Reason::UnsupportedBody);
@@ -216,21 +220,93 @@ TopoDS_Shape skin(const TopoDS_Shape& source, Context& context) {
     }
     return result;
 }
-double fullFaceArea(const Box& first, const Box& second) {
-    int normalAxis = -1;
+OcctBoxGridSource gridSource(const OcctModel& model, const Box& box, Context& context) {
+    OcctBoxGridSource source{box.lower, box.upper, {}};
+    auto& block = source.block;
+    block.volumeClassification = {3, box.tag};
+    const auto& hex = topo::traits(topo::ElementType::Hex8);
+    for (unsigned i = 0; i < hex.cornerCount; ++i) {
+        const auto p = hex.refCoords[i];
+        const unsigned mask = unsigned(p.x > 0) + 2 * unsigned(p.y > 0) + 4 * unsigned(p.z > 0);
+        block.vertexClassifications[i] = {0, box.corners[mask]->tag()};
+    }
+    // Collect actual CAD edge tags by endpoint pair, independent of wire winding.
+    std::map<std::pair<int, int>, int> edges;
+    for (const int face : box.faceTags)
+        for (const auto& wire : model.boundaryUses(face))
+            for (const auto& edge : wire.edges) {
+                context.tick();
+                edges[std::minmax(edge.startVertexTag, edge.endVertexTag)] = edge.edgeTag;
+            }
+    for (unsigned i = 0; i < hex.edgeCount; ++i) {
+        const auto e = hex.edges[i];
+        const auto found = edges.find(std::minmax(block.vertexClassifications[e.a].tag,
+                                                 block.vertexClassifications[e.b].tag));
+        need(found != edges.end(), Reason::UnsupportedBody);
+        block.edgeClassifications[i] = {1, found->second};
+    }
+    // StructuredBlockFace order is -Z, +Z, -Y, +X, +Y, -X.
+    constexpr std::array<int, 6> sides{4, 5, 2, 1, 3, 0};
+    for (std::size_t i = 0; i < sides.size(); ++i)
+        block.boundaryClassifications[i] = {2, box.sideTags[sides[i]]};
+    return source;
+}
+NativeCadBoxInterface measureBoxes(const Box& first, const Box& second) {
+    NativeCadBoxInterface result{{first.tag, second.tag}};
+    std::array<double, 3> distances{};
+    double volume = 1;
+    unsigned touchingAxes = 0;
     for (int axis = 0; axis < 3; ++axis) {
-        if (coord(first.upper, axis) == coord(second.lower, axis) || coord(second.upper, axis) == coord(first.lower, axis)) {
-            if (normalAxis >= 0) return 0;
-            normalAxis = axis;
+        const double span = std::min(coord(first.upper, axis), coord(second.upper, axis)) -
+                            std::max(coord(first.lower, axis), coord(second.lower, axis));
+        distances[axis] = std::max(0., -span);
+        volume *= std::max(0., span);
+        touchingAxes += span == 0;
+    }
+    result.gap = std::hypot(distances[0], distances[1], distances[2]);
+    result.overlapVolume = volume;
+    need(std::isfinite(result.gap) && std::isfinite(volume), Reason::GeometryError);
+    if (result.gap > 0) result.relation = "gap";
+    else if (touchingAxes == 0) {
+        need(volume > 0, Reason::GeometryError);
+        result.relation = "material_overlap";
+    } else if (touchingAxes == 1) result.relation = "face_contact";
+    else if (touchingAxes == 2) result.relation = "edge_contact";
+    else result.relation = "point_contact";
+    return result;
+}
+OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowContained) {
+    OcctBoxFootprint patch;
+    patch.lower = {std::max(first.lower.x, second.lower.x), std::max(first.lower.y, second.lower.y),
+                   std::max(first.lower.z, second.lower.z)};
+    patch.upper = {std::min(first.upper.x, second.upper.x), std::min(first.upper.y, second.upper.y),
+                   std::min(first.upper.z, second.upper.z)};
+    bool full = true, firstContains = true, secondContains = true;
+    double area = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        const bool firstHigh = coord(first.upper, axis) == coord(second.lower, axis);
+        if (firstHigh || coord(second.upper, axis) == coord(first.lower, axis)) {
+            need(patch.normalAxis < 0, Reason::PartialFaceContact);
+            patch.normalAxis = axis;
+            patch.faceTags = {first.sideTags[2 * axis + firstHigh], second.sideTags[2 * axis + !firstHigh]};
+            continue;
         }
+        const double loA = coord(first.lower, axis), hiA = coord(first.upper, axis);
+        const double loB = coord(second.lower, axis), hiB = coord(second.upper, axis);
+        const double span = coord(patch.upper, axis) - coord(patch.lower, axis);
+        need(span > 0, Reason::PartialFaceContact);
+        area *= span;
+        full &= loA == loB && hiA == hiB;
+        firstContains &= loA <= loB && hiA >= hiB;
+        secondContains &= loB <= loA && hiB >= hiA;
     }
-    if (normalAxis < 0) return 0;
-    double result = 1;
-    for (int axis = 0; axis < 3; ++axis) if (axis != normalAxis) {
-        if (coord(first.lower, axis) != coord(second.lower, axis) || coord(first.upper, axis) != coord(second.upper, axis)) return 0;
-        result *= coord(first.upper, axis) - coord(first.lower, axis);
+    need(patch.normalAxis >= 0 && std::isfinite(area) && area > 0, Reason::PartialFaceContact);
+    if (!full) {
+        need(allowContained && (firstContains || secondContains), Reason::PartialFaceContact);
+        patch.hostBodyTag = firstContains ? first.tag : second.tag;
     }
-    return std::isfinite(result) && result > 0 ? result : 0;
+    patch.area = area;
+    return patch;
 }
 bool unchanged(const OcctModel& model, const std::string& before, const OcctBoxContactOptions& options) noexcept {
     if (before.empty()) return false;
@@ -318,15 +394,21 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         auto* certificates = OcctBoxCertificateAccess::bind(model, before, options);
         const auto first = OcctBoxCertificateAccess::certifiedBox(certificates, model, firstBodyTag, context);
         const auto second = OcctBoxCertificateAccess::certifiedBox(certificates, model, secondBodyTag, context);
+        result.measurements = measureBoxes(first, second);
+        need(result.measurements->gap == 0, Reason::PartialFaceContact);
+        need(result.measurements->overlapVolume == 0, Reason::MaterialOverlap);
         const auto material = common(first.native, second.native, context);
         need(!has(material, TopAbs_SOLID), Reason::MaterialOverlap);
-        result.expectedFullFaceArea = fullFaceArea(first, second);
-        need(result.expectedFullFaceArea > 0, Reason::PartialFaceContact);
+        result.footprint = contactFootprint(first, second, options.allowContainedFace);
+        if (result.footprint.hostBodyTag < 0)
+            result.expectedFullFaceArea = result.footprint.area;
+        else
+            result.gridSources = {gridSource(model, first, context), gridSource(model, second, context)};
         const auto nativeSkin = common(skin(first.native, context), skin(second.native, context), context);
         need(has(nativeSkin, TopAbs_FACE), Reason::PartialFaceContact);
         context.tick(); result.nativeSkinArea = area(nativeSkin);
         need(std::isfinite(result.nativeSkinArea) && result.nativeSkinArea > 0 &&
-            std::abs(result.nativeSkinArea - result.expectedFullFaceArea) <= 1e-10 * std::max(1.0, result.expectedFullFaceArea), Reason::GeometryError);
+            std::abs(result.nativeSkinArea - result.footprint.area) <= 1e-10 * result.footprint.area, Reason::GeometryError);
         context.tick(); result.sourceImmutabilityVerified = unchanged(model, before, options);
         need(result.sourceImmutabilityVerified, Reason::SourceChanged);
         context.tick(); result.admitted = true; result.reason = Reason::None;
