@@ -99,3 +99,13 @@ three original solids. Both start with an 8 × 5 × 1 mm plate.
 The partial-face regression measures both interfaces from saved Hex8 node IDs,
 including each contact perimeter. It also moves the last STEP occurrence to
 test a gap and a penetration while the other contact stays in place.
+
+`paacs-occt-corpus --rotated-multi-pads DIR` writes
+`rotated_two_unequal_pads.step` and `rotated_three_body_stack.step`.
+It rotates the same solids by 0.61 radians about the line through
+(2, −3, 5) mm in the direction (1, 2, −3). The rotation is baked into the
+STEP boundary geometry. At target sizes of 0.5, 0.7 and 10 mm the Python
+regression compares the saved meshes after undoing this rotation. It checks
+the position of every node, each Hex8 cell and shared face, per-pair contact
+areas, and the minimum, mean, median and percentiles of element quality.
+Run `python -m unittest discover -s python/tests -p test_rotated_hex_assemblies.py`.

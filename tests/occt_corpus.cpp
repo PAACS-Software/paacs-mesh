@@ -112,16 +112,24 @@ void writeContactPad(const std::filesystem::path& path, double x = 2., double y 
     writePadAssembly(path, {BRepPrimAPI_MakeBox(6., 4., 1.).Shape(),
                             BRepPrimAPI_MakeBox(gp_Pnt(x, y, 1.), 2., 1., 1.).Shape()}, 26.);
 }
-void writeMultiPadFixtures(const std::filesystem::path& directory) {
+void writeMultiPadFixtures(const std::filesystem::path& directory, bool rotated) {
     std::filesystem::create_directories(directory);
     const auto plate = BRepPrimAPI_MakeBox(8., 5., 1.).Shape();
     const auto box = [](double x, double y, double z, double width, double depth) {
         return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), width, depth, 1.).Shape();
     };
-    writePadAssembly(directory / "two_unequal_pads.step",
-                     {plate, box(1., 1., 1., 2., 1.5), box(4., 2., 1., 3., 2.)}, 49.);
-    writePadAssembly(directory / "three_body_stack.step",
-                     {plate, box(1., 1., 1., 4., 3.), box(2., 1.5, 2., 2., 1.5)}, 55.);
+    const auto write = [&](std::string name, std::vector<TopoDS_Shape> solids, double volume) {
+        if (rotated) {
+            gp_Trsf rotation;
+            rotation.SetRotation(gp_Ax1(gp_Pnt(2, -3, 5), gp_Dir(1, 2, -3)), .61);
+            for (auto& solid : solids)
+                solid = BRepBuilderAPI_Transform(solid, rotation, true).Shape();
+            name = "rotated_" + name;
+        }
+        writePadAssembly(directory / name, solids, volume);
+    };
+    write("two_unequal_pads.step", {plate, box(1., 1., 1., 2., 1.5), box(4., 2., 1., 3., 2.)}, 49.);
+    write("three_body_stack.step", {plate, box(1., 1., 1., 4., 3.), box(2., 1.5, 2., 2., 1.5)}, 55.);
 }
 // Original extruded mounting bracket: a concave quarter-circle root fillet and a through-bore.
 void writeSizingBrackets(const std::filesystem::path& directory) {
@@ -223,7 +231,10 @@ int main(int argc, char **argv) {
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
-        if (argc == 3 && std::string(argv[1]) == "--multi-pads") { writeMultiPadFixtures(argv[2]); return 0; }
+        if (argc == 3 && (std::string(argv[1]) == "--multi-pads" || std::string(argv[1]) == "--rotated-multi-pads")) {
+            writeMultiPadFixtures(argv[2], std::string(argv[1]) == "--rotated-multi-pads");
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--flush-pads") {
             const std::filesystem::path directory(argv[2]);
             std::filesystem::create_directories(directory);
