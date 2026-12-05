@@ -500,21 +500,23 @@ void requireAutomaticHex8Imprint(const NativeCadMeshOptions& options) {
 std::vector<detail::OcctBoxFaceContactOutcome> prepareMappedContacts(
     const OcctModel& model, const std::vector<const GSolid*>& solids,
     detail::OcctBoxCertificateSession* certificates, NativeCadHexReport& report,
-    std::optional<detail::OcctPadContact>& turnedPad, Work& work) {
+    std::optional<detail::OcctPadAssembly>& turnedPads, Work& work) {
     std::vector<detail::OcctBoxFaceContactOutcome> contacts;
     const auto prepared = detail::prepareOcctBoxAssemblyFrame(model, boxContactOptions(work.o, work, certificates));
     work.tick(prepared.workUsed);
     checkBoxContactFailure(prepared.reason);
-    if (prepared.reason == detail::OcctBoxContactReason::UnsupportedBody && solids.size() == 2) {
-        turnedPad = detail::admitOcctPadContact(model, solids[0]->tag(), solids[1]->tag(),
-                                                boxContactOptions(work.o, work, certificates));
-        const auto& contact = turnedPad->contact;
-        work.tick(contact.workUsed);
-        checkBoxContactFailure(contact.reason);
-        if (contact.sourceImmutabilityVerified) report.boxInterface = contact.measurements;
-        need(contact.admitted && contact.sourceImmutabilityVerified, NativeCadMeshReason::UnresolvedBodyInterface);
+    if (prepared.reason == detail::OcctBoxContactReason::UnsupportedBody && (solids.size() == 2 || solids.size() == 3)) {
+        std::vector<int> tags;
+        for (const auto* solid : solids) tags.push_back(solid->tag());
+        turnedPads = detail::admitOcctPadAssembly(model, tags, boxContactOptions(work.o, work, certificates));
+        work.tick(turnedPads->workUsed);
+        checkBoxContactFailure(turnedPads->reason);
+        if (turnedPads->sourceImmutabilityVerified) report.boxInterface = turnedPads->measurements;
+        need(turnedPads->reason == detail::OcctBoxContactReason::None && turnedPads->sourceImmutabilityVerified &&
+             turnedPads->contacts.size() == solids.size() - 1, NativeCadMeshReason::UnresolvedBodyInterface);
         requireAutomaticHex8Imprint(work.o);
-        return {contact};
+        for (const auto& patch : turnedPads->contacts) contacts.push_back(patch.contact);
+        return contacts;
     }
     need(prepared.reason == detail::OcctBoxContactReason::None, NativeCadMeshReason::UnresolvedBodyInterface);
     const auto memory = work.o.maximumPrimitiveWorkingBytes;
@@ -722,7 +724,7 @@ NativeCadHexInterface matchMappedHexPatch(const mesh::Mesh& mesh, const std::vec
 
 void joinMappedHexInterfaces(mesh::Mesh& mesh, const std::vector<BodyRange>& ranges,
                              const std::vector<detail::OcctBoxFaceContactOutcome>& contacts,
-                             const detail::OcctPadContact* turnedPad, NativeCadHexReport& report, Work& work) {
+                             const detail::OcctPadAssembly* turnedPads, NativeCadHexReport& report, Work& work) {
     need(!contacts.empty(), NativeCadMeshReason::UnresolvedBodyInterface);
     const auto nodes = static_cast<std::size_t>(mesh.nodeCount());
     const auto cells = static_cast<std::size_t>(mesh.cellCount());
@@ -741,6 +743,7 @@ void joinMappedHexInterfaces(mesh::Mesh& mesh, const std::vector<BodyRange>& ran
     std::uint64_t quads = 0, sharedNodes = 0;
     for (const auto& contact : contacts) {
         const auto patchId = static_cast<Index>(interfaces.size());
+        const auto* turnedPad = turnedPads ? &turnedPads->contacts[patchId] : nullptr;
         auto row = matchMappedHexPatch(mesh, ranges, contact, patchId, turnedPad, join, remaining, work);
         area += row.area;
         quads += row.sharedQuads;
@@ -2428,16 +2431,16 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         std::set<int> boxContactBodies;
         std::vector<BodyRange> bodyRanges;
         std::vector<detail::OcctBoxFaceContactOutcome> mappedContacts;
-        std::optional<detail::OcctPadContact> turnedPad;
+        std::optional<detail::OcctPadAssembly> turnedPads;
         std::map<int, const detail::OcctBoxGridSource*> imprintedBodies;
         std::array<std::vector<double>, 3> cuts;
         bool rotatedWholeFaces = false;
         if (mappedAssembly) {
-            mappedContacts = prepareMappedContacts(model, solids, cachedBoxCertificates, *out.hex, turnedPad, work);
+            mappedContacts = prepareMappedContacts(model, solids, cachedBoxCertificates, *out.hex, turnedPads, work);
             const bool imprint = std::any_of(mappedContacts.begin(), mappedContacts.end(),
                 [](const auto& contact) { return contact.footprint.needsImprint(); });
             rotatedWholeFaces = !imprint && !mappedContacts.front().footprint.frame.identity;
-            if (!turnedPad && (imprint || rotatedWholeFaces)) {
+            if (!turnedPads && (imprint || rotatedWholeFaces)) {
                 if (imprint) cuts = mappedContactCuts(mappedContacts, work);
                 for (const auto& contact : mappedContacts) {
                     imprintedBodies.try_emplace(contact.firstBodyTag, &contact.gridSources[0]);
@@ -2484,11 +2487,13 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         }
         preparationTimer.finish();preparing.finish();
         std::optional<detail::OcctPadGridOutcome> padGrid;
-        if (turnedPad) {
+        if (turnedPads) {
             PhaseTimer generating(out.generationSeconds);
-            padGrid = detail::meshOcctPadGrid(*turnedPad, o, o.maximumValidationWork - work.count);
+            padGrid = detail::meshOcctPadGrid(turnedPads->frame, turnedPads->bodies, mappedContacts,
+                                              o, o.maximumValidationWork - work.count);
             work.tick(padGrid->workUsed);
             need(padGrid->reason == NativeCadMeshReason::None, padGrid->reason);
+            need(padGrid->bodies.size() == solids.size(), NativeCadMeshReason::InternalError);
         }
         for(auto solid:solids) {
             work.tick(); out.bodies.emplace_back(); auto& report=out.bodies.back(); report.solidTag=solid->tag();report.cadVolume=model.volume(solid->tag());
@@ -2529,7 +2534,8 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             if (padGrid || source != imprintedBodies.end()) {
                 PhaseTimer generating(out.generationSeconds);
                 if (padGrid) {
-                    const auto index = solid->tag() == turnedPad->contact.firstBodyTag ? 0 : 1;
+                    const auto index = out.bodies.size() - 1;
+                    need(turnedPads->bodies[index].bodyTag == solid->tag(), NativeCadMeshReason::InternalError);
                     body.swap(padGrid->bodies[index]);
                 } else {
                     std::optional<BoxMapping> mapping;
@@ -3047,7 +3053,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         }
         if (mappedAssembly) {
             PhaseTimer validating(out.validationSeconds);
-            joinMappedHexInterfaces(local, bodyRanges, mappedContacts, turnedPad ? &*turnedPad : nullptr, *out.hex, work);
+            joinMappedHexInterfaces(local, bodyRanges, mappedContacts, turnedPads ? &*turnedPads : nullptr, *out.hex, work);
         }
         mesh::LinearVolumeAuditLimits limits;limits.maximumTemporaryBytes=o.geometry.maximumAuditTemporaryBytes;limits.maximumFaceUses=o.geometry.maximumAuditFaceUses;limits.cancellation=o.geometry.cancellation;
         const auto auditing=Clock::now();out.audit=mesh::auditLinearVolumeBoundary(local,limits);out.auditSeconds=elapsed(auditing);

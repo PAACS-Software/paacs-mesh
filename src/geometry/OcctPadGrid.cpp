@@ -35,7 +35,7 @@ struct Budget {
 
 struct Point {
     Vec2 uv;
-    unsigned sides; // Bits 0..3 and 4..7 mark the original CAD sides of each prism.
+    unsigned sides; // four successive bits for the original CAD sides of each prism
 };
 struct Region {
     Polygon boundary;
@@ -97,12 +97,13 @@ void splitRegions(std::vector<Point>& points, std::vector<Region>& regions,
     regions.swap(result);
 }
 
-std::vector<Region> arrange(const OcctPadContact& contact, std::vector<Point>& points, Budget& budget) {
-    // Eight infinite rectangle sides produce at most 37 regions. An outer
-    // frame encloses their union and disappears when empty regions are removed.
-    require(budget.options.maximumPrimitiveWorkingBytes >= 32*1024, Reason::BudgetExceeded);
-    Vec2 lo = contact.bodies[0].corners[0], hi = lo;
-    for (const auto& body : contact.bodies)
+std::vector<Region> arrange(std::span<const OcctPadRectangle> bodies, std::vector<Point>& points, Budget& budget) {
+    // Eight or twelve lines produce at most 37 or 79 regions before empty
+    // regions and the enclosing frame are removed.
+    const unsigned scratch = bodies.size() == 2 ? 32*1024 : 128*1024;
+    require(budget.options.maximumPrimitiveWorkingBytes >= scratch, Reason::BudgetExceeded);
+    Vec2 lo = bodies.front().corners[0], hi = lo;
+    for (const auto& body : bodies)
         for (const auto& p : body.corners) {
             lo.u = std::min(lo.u,p.u); lo.v = std::min(lo.v,p.v);
             hi.u = std::max(hi.u,p.u); hi.v = std::max(hi.v,p.v);
@@ -116,8 +117,8 @@ std::vector<Region> arrange(const OcctPadContact& contact, std::vector<Point>& p
     std::vector<Region> regions{{{0,1,2,3},0}};
     const double scale = std::max({std::abs(lo.u),std::abs(lo.v),std::abs(hi.u),std::abs(hi.v)});
     const double roundoff = 32*std::numeric_limits<double>::epsilon()*scale;
-    for (unsigned body = 0; body < 2; ++body) {
-        const auto& corners = contact.bodies[body].corners;
+    for (unsigned body = 0; body < bodies.size(); ++body) {
+        const auto& corners = bodies[body].corners;
         for (unsigned side = 0; side < 4; ++side)
             splitRegions(points, regions, corners[side], corners[(side+1)%4],
                          1U << (4*body+side), roundoff, budget);
@@ -270,25 +271,56 @@ void refine(std::vector<Point>& points, std::vector<Quad>& quads, double roundof
     quads.swap(finer);
 }
 
-std::vector<Quad> quadrangulate(const OcctPadContact& contact, std::vector<Point>& points, Budget& budget) {
-    const auto regions = arrange(contact, points, budget);
+// Index by body membership, e.g. mask 0b101 is the first and third body.
+using Areas = std::array<double, 8>;
+Areas contactAreas(std::span<const OcctPadRectangle> bodies, std::span<const OcctBoxFaceContactOutcome> contacts) {
+    Areas expected{};
+    for (const auto& contact : contacts) {
+        unsigned mask = 0;
+        for (unsigned i = 0; i < bodies.size(); ++i) {
+            if (bodies[i].bodyTag == contact.firstBodyTag || bodies[i].bodyTag == contact.secondBodyTag)
+                mask |= 1U<<i;
+        }
+        require(std::popcount(mask) == 2 && expected[mask] == 0 &&
+                std::isfinite(contact.nativeSkinArea) && contact.nativeSkinArea > 0, invalid);
+        expected[mask] = contact.nativeSkinArea;
+    }
+    return expected;
+}
+
+std::vector<Quad> quadrangulate(std::span<const OcctPadRectangle> bodies, const Areas& expected,
+                                double roundoff, std::vector<Point>& points, Budget& budget) {
     std::vector<Quad> quads;
     {
+        const auto regions = arrange(bodies, points, budget);
+        std::vector<unsigned> vertexOwners(points.size());
         std::map<Edge,Id> midpoints;
         for (const auto& region : regions) {
-            const unsigned owners = ((region.halfPlanes & 15) == 15 ? 1U : 0U) |
-                                    ((region.halfPlanes & 240) == 240 ? 2U : 0U);
-            if (owners) quadrantFan(region.boundary, owners, points, midpoints, quads);
+            unsigned owners = 0;
+            for (unsigned i = 0; i < bodies.size(); ++i) {
+                if (((region.halfPlanes >> (4*i)) & 15U) == 15U) owners |= 1U<<i;
+            }
+            if (!owners) continue;
+            budget.tick(region.boundary.size());
+            for (Id v : region.boundary) {
+                // A zero-area contact at one vertex would still weld two pads
+                // via the plate. Require every incident pair to be certified.
+                unsigned& touching = vertexOwners[v];
+                touching |= owners;
+                require(std::has_single_bit(touching) || expected[touching] > 0, invalid);
+            }
+            quadrantFan(region.boundary, owners, points, midpoints, quads);
         }
     }
     require(!quads.empty(), invalid);
-    double sharedArea = 0;
-    std::array<double,2> covered{};
+    Areas shared{};
+    std::array<double,3> covered{};
     for (const auto& q : quads) {
+        budget.tick();
         const auto a = points[q.nodes[0]].uv, c = points[q.nodes[2]].uv;
         const double area = .5*(cross(points[q.nodes[1]].uv-a,c-a) + cross(c-a,points[q.nodes[3]].uv-a));
-        if (q.owners == 3) sharedArea += area;
-        for (unsigned owner = 0; owner < 2; ++owner) if (q.owners & (1U<<owner)) covered[owner] += area;
+        if (!std::has_single_bit(q.owners)) shared[q.owners] += area;
+        for (unsigned owner = 0; owner < bodies.size(); ++owner) if (q.owners & (1U<<owner)) covered[owner] += area;
         for (unsigned i = 0; i < 4; ++i) {
             const Vec2 edge = points[q.nodes[(i+1)%4]].uv - points[q.nodes[i]].uv;
             const Vec2 next = points[q.nodes[(i+2)%4]].uv - points[q.nodes[(i+1)%4]].uv;
@@ -298,12 +330,13 @@ std::vector<Quad> quadrangulate(const OcctPadContact& contact, std::vector<Point
     const auto agrees = [](double area, double expected) {
         return expected > 0 && std::abs(area-expected) <= 1e-9*expected;
     };
-    require(agrees(sharedArea,contact.contact.nativeSkinArea), invalid);
-    for (unsigned owner = 0; owner < 2; ++owner) {
-        const auto& p = contact.bodies[owner].corners;
+    for (unsigned mask = 0; mask < expected.size(); ++mask)
+        if (expected[mask] > 0) require(agrees(shared[mask],expected[mask]), invalid);
+    for (unsigned owner = 0; owner < bodies.size(); ++owner) {
+        const auto& p = bodies[owner].corners;
         require(agrees(covered[owner],cross(p[1]-p[0],p[3]-p[0])), invalid);
     }
-    refine(points,quads,contact.frame.roundoff,budget);
+    refine(points,quads,roundoff,budget);
     return quads;
 }
 
@@ -322,12 +355,11 @@ mesh::Classification nodeClass(const OcctPadRectangle& body, unsigned sides, int
 
 struct Counts { std::uint64_t nodes = 0, cells = 0, bytes = 0; };
 
-void extrude(const OcctPadContact& contact, unsigned owner, const std::vector<Point>& points,
+void extrude(const OcctBoxFrame& frame, const OcctPadRectangle& body, unsigned owner, const std::vector<Point>& points,
              const std::vector<Quad>& quads, Budget& budget, Counts& totals, mesh::Mesh& mesh) {
-    const auto& body = contact.bodies[owner];
     const auto& limits = budget.options.geometry;
     const auto sideBits = [owner](unsigned mask) { return (mask >> (4*owner)) & 15; };
-    const std::uint64_t nz = divisions(body.z[1]-body.z[0],limits.targetSize,contact.frame.roundoff);
+    const std::uint64_t nz = divisions(body.z[1]-body.z[0],limits.targetSize,frame.roundoff);
     std::vector<Index> ordinal(points.size(),kInvalidIndex);
     std::uint64_t faces = 0, sides = 0, columns = 0;
     for (const auto& q : quads) {
@@ -369,7 +401,7 @@ void extrude(const OcctPadContact& contact, unsigned owner, const std::vector<Po
             budget.tick();
             if (ordinal[i] == kInvalidIndex) continue;
             const auto& p = points[i];
-            mesh.addNode(contact.frame.toWorld({p.uv.u,p.uv.v,z}), nodeClass(body, sideBits(p.sides), cap));
+            mesh.addNode(frame.toWorld({p.uv.u,p.uv.v,z}), nodeClass(body, sideBits(p.sides), cap));
         }
     }
     for (std::uint64_t k = 0; k < nz; ++k) {
@@ -396,19 +428,21 @@ void extrude(const OcctPadContact& contact, unsigned owner, const std::vector<Po
 }
 } // namespace
 
-OcctPadGridOutcome meshOcctPadGrid(const OcctPadContact& contact, const NativeCadMeshOptions& options,
-                                   std::uint64_t remainingWork) noexcept {
+OcctPadGridOutcome meshOcctPadGrid(const OcctBoxFrame& frame, std::span<const OcctPadRectangle> bodies,
+    std::span<const OcctBoxFaceContactOutcome> contacts, const NativeCadMeshOptions& options,
+    std::uint64_t remainingWork) noexcept {
     OcctPadGridOutcome result;
     Budget budget{options,std::min(remainingWork,options.geometry.maximumMeshingWork)};
     try {
         budget.tick();
         require(std::isfinite(options.geometry.targetSize) && options.geometry.targetSize > 0, Reason::InvalidRequest);
+        require((bodies.size() == 2 || bodies.size() == 3) && contacts.size() == bodies.size()-1, invalid);
         std::vector<Point> points;
-        const auto quads = quadrangulate(contact, points, budget);
-        std::array<mesh::Mesh,2> meshes;
+        const auto quads = quadrangulate(bodies, contactAreas(bodies,contacts), frame.roundoff, points, budget);
+        std::vector<mesh::Mesh> meshes(bodies.size());
         Counts totals;
-        for (unsigned owner = 0; owner < 2; ++owner)
-            extrude(contact, owner, points, quads, budget, totals, meshes[owner]);
+        for (unsigned owner = 0; owner < bodies.size(); ++owner)
+            extrude(frame, bodies[owner], owner, points, quads, budget, totals, meshes[owner]);
         result.bodies.swap(meshes);
         result.reason = Reason::None;
     } catch (Reason reason) { result.reason = reason; }
