@@ -25,6 +25,19 @@ struct OcctPadContact {
     std::vector<Vec2> overlap;
 };
 
+struct OcctPadAssembly {
+    OcctBoxFrame frame;
+    std::vector<OcctPadRectangle> bodies; // in input order, with coincident mating caps
+    std::vector<OcctPadContact> contacts; // in the common UV frame
+    OcctBoxContactReason reason = OcctBoxContactReason::InternalError;
+    std::uint64_t workUsed = 0;
+    bool sourceImmutabilityVerified = false;
+    std::optional<NativeCadBoxInterface> measurements;
+};
+
+// Admit a pair of boxes or two laterally separated pads on one face of a plate.
+OcctPadAssembly admitOcctPadAssembly(const OcctModel&, const std::vector<int>& bodyTags,
+                                     const OcctBoxContactOptions&) noexcept;
 OcctPadContact admitOcctPadContact(const OcctModel& model, int firstBodyTag, int secondBodyTag,
                                    const OcctBoxContactOptions& options) noexcept;
 } // namespace paacs::geo::detail

@@ -98,6 +98,67 @@ void checkTurnedCapDirections() {
         }
     }
 }
+void checkTwoTurnedPads() {
+    using namespace geo::detail;
+    const gp_Dir normal(0., 0., 1.);
+    const auto plate = BRepPrimAPI_MakeBox(10., 5., 1.).Shape();
+    const auto pad = BRepPrimAPI_MakeBox(gp_Ax2(gp_Pnt(2., 2., 1.), normal, gp_Dir(12., -5., 0.)),
+                                        2., 1., .75).Shape();
+    const auto withSecondPad = [&](double x, double y, double z) {
+        BRep_Builder builder;
+        TopoDS_Compound assembly;
+        builder.MakeCompound(assembly);
+        builder.Add(assembly, plate);
+        builder.Add(assembly, pad);
+        builder.Add(assembly, BRepPrimAPI_MakeBox(gp_Ax2(gp_Pnt(x, y, z), normal, gp_Dir(4., 3., 0.)),
+                                                  2., 1., .5).Shape());
+        return OcctModelAccess::fromShape(assembly);
+    };
+    const auto model = withSecondPad(8.8, 1., 1.);
+    require(model.imported(), "two turned pads import");
+    const auto source = snapshot(*model.model);
+    std::vector<int> tags{1, 2, 3};
+    do {
+        const auto assembly = admitOcctPadAssembly(*model.model, tags, {});
+        require(assembly.reason == OcctBoxContactReason::None && assembly.sourceImmutabilityVerified &&
+                assembly.bodies.size() == 3 && assembly.contacts.size() == 2, "two contacts in every input order");
+        for (unsigned i = 0; i < 3; ++i)
+            require(assembly.bodies[i].bodyTag == tags[i], "three-body certificate preserves input order");
+        std::set<int> confirmed;
+        for (const auto& patch : assembly.contacts) {
+            const auto& c = patch.contact;
+            require(c.admitted && c.sourceImmutabilityVerified && (c.firstBodyTag == 1 || c.secondBodyTag == 1),
+                    "each pad contact involves the plate");
+            const int other = c.firstBodyTag == 1 ? c.secondBodyTag : c.firstBodyTag;
+            const double expectedArea = other == 2 ? 2. : 11./6.;
+            require(std::abs(c.nativeSkinArea - expectedArea) < 1e-11 &&
+                    std::abs(c.footprint.area - expectedArea) < 1e-11, "independent native and clipped pad areas");
+            confirmed.insert(other);
+        }
+        require(confirmed == std::set{2, 3} && snapshot(*model.model) == source, "both pad identities retained");
+    } while (std::next_permutation(tags.begin(), tags.end()));
+
+    // The first pad's rightmost corner coincides with the second pad's
+    // leftmost corner. Their uprights meet but cannot form separate pads.
+    const auto touching = withSecondPad(2.+29./13.+.6, 2.+2./13.-.8, 1.);
+    require(touching.imported(), "touching turned pads import");
+    const auto refused = admitOcctPadAssembly(*touching.model, tags, {});
+    require(refused.reason != OcctBoxContactReason::None && refused.contacts.empty() &&
+            refused.sourceImmutabilityVerified, "coincident pad uprights must be refused");
+    // Place the second pad's corner just outside the first pad's oblique
+    // long edge. Their world bounding boxes overlap in every direction.
+    const double offset = 1. + 1e-9;
+    const auto clear = withSecondPad(2.+(.3*12.+offset*5.)/13., 2.+(-.3*5.+offset*12.)/13., 1.);
+    require(clear.imported(), "obliquely separated pads import");
+    const auto separated = admitOcctPadAssembly(*clear.model, tags, {});
+    require(separated.reason == OcctBoxContactReason::None && separated.contacts.size() == 2,
+            "strict oblique clearance distinguishes separated pad footprints");
+    const auto intersecting = withSecondPad(3., 2., 1.);
+    require(intersecting.imported(), "intersecting turned pads import");
+    const auto overlap = admitOcctPadAssembly(*intersecting.model, tags, {});
+    require(overlap.reason == OcctBoxContactReason::MaterialOverlap && overlap.contacts.empty() &&
+            overlap.measurements && overlap.measurements->overlapVolume > 0., "measure overlap between pads");
+}
 struct View final : geo::Model {
     const geo::OcctModel& model; const geo::GSolid* body;
     std::vector<const geo::GFace*> fs; std::vector<const geo::GEdge*> es; std::vector<const geo::GVertex*> vs;
@@ -137,6 +198,7 @@ int main() {
     try {
         using namespace geo::detail;
         checkTurnedCapDirections();
+        checkTwoTurnedPads();
         auto full = pair({1,0,0});
         require(full.imported(), "full face native import");
         const auto sourceBefore = snapshot(*full.model);

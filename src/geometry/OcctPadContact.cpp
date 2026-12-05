@@ -21,16 +21,24 @@ using Interval = std::array<double, 2>;
 
 // Independently certified right-handed box frames must have one common
 // extrusion direction. Three common directions belong to the mapped box path.
-std::array<int, 2> commonAxis(const std::array<OcctBoxGridSource, 2>& boxes) {
-    std::array<int, 2> found{-1, -1};
+std::vector<int> commonAxis(const std::vector<OcctBoxGridSource>& boxes) {
+    std::vector<int> found;
     for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            if (boxes[0].frame.axes[i].cross(boxes[1].frame.axes[j]).norm() > 2e-12) continue;
-            need(found[0] == -1, Reason::UnsupportedBody);
-            found = {i, j};
+        std::vector<int> matches{i};
+        for (std::size_t body = 1; body < boxes.size(); ++body) {
+            const auto& axes = boxes[body].frame.axes;
+            const auto match = std::find_if(axes.begin(), axes.end(), [&](Vec3 direction) {
+                return boxes[0].frame.axes[i].cross(direction).norm() <= 2e-12;
+            });
+            if (match == axes.end()) break;
+            matches.push_back(static_cast<int>(match-axes.begin()));
+        }
+        if (matches.size() == boxes.size()) {
+            need(found.empty(), Reason::UnsupportedBody);
+            found = std::move(matches);
         }
     }
-    need(found[0] >= 0, Reason::UnsupportedBody);
+    need(!found.empty(), Reason::UnsupportedBody);
     return found;
 }
 
@@ -53,7 +61,8 @@ int faceTag(const OcctBoxGridSource& box, int axis, bool high) {
 }
 
 OcctPadRectangle rectangle(const OcctModel& model, const OcctBoxGridSource& box, const OcctBoxFrame& frame,
-                           int normal, std::array<Interval, 2>& heights, double& scale, Context& context) {
+                           int normal, std::array<Interval, 2>& heights, double& scale,
+                           double& projectedCornerError, Context& context) {
     OcctPadRectangle rect;
     rect.bodyTag = box.block.volumeClassification.tag;
     int u = (normal+1)%3, v = (normal+2)%3;
@@ -86,6 +95,8 @@ OcctPadRectangle rectangle(const OcctModel& model, const OcctBoxGridSource& box,
                 const auto xy = frame.toLocal(box.frame.toWorld(local));
                 rect.corners[i] = {xy.x, xy.y};
             }
+            projectedCornerError = std::max(projectedCornerError,
+                std::hypot(p.x - rect.corners[i].u, p.y - rect.corners[i].v));
         }
         rect.z[cap] = std::midpoint(bounds[0], bounds[1]);
         for (int i = 0; i < 4; ++i) rect.capEdges[cap][i] = edgeTag(box, corners[cap][i], corners[cap][(i+1)%4]);
@@ -151,33 +162,29 @@ CapDirection capDirection(const OcctModel& model, const OcctPadRectangle& box, i
     return {normal, 4*residual/shortestEdge};
 }
 
-void certify(const OcctModel& model, OcctPadContact& pad, Context& context) {
+using CapHeights = std::array<Interval, 2>;
+
+bool separatedFootprints(const OcctPadRectangle& a, const OcctPadRectangle& b, double uncertainty) {
+    // A strict separating axis proves the complete extrusions are disjoint.
+    // A common projected corner or edge cannot count as pad clearance.
+    const auto outside = [&](const OcctPadRectangle& polygon, const OcctPadRectangle& other) {
+        for (int i = 0; i < 4; ++i) {
+            const auto start = polygon.corners[i], edge = polygon.corners[(i+1)%4] - start;
+            const double bound = -uncertainty * edge.norm();
+            if (std::all_of(other.corners.begin(), other.corners.end(),
+                [&](Vec2 p) { return cross(edge, p-start) < bound; })) return true;
+        }
+        return false;
+    };
+    return outside(a,b) || outside(b,a);
+}
+
+void certifyPatch(const OcctModel& model, OcctPadContact& pad, const CapHeights& lowerHeights,
+                  const CapHeights& upperHeights, int lower, double arithmetic, Context& context) {
     auto& contact = pad.contact;
-    const std::array<OcctBoxGridSource, 2> boxes{certifyIndependentBox(model, contact.firstBodyTag, context),
-                                                 certifyIndependentBox(model, contact.secondBodyTag, context)};
-    const auto normals = commonAxis(boxes);
-    auto& frame = pad.frame;
-    frame.identity = false;
-    frame.origin = model.vertex(boxes[0].block.vertexClassifications[0].tag)->position();
-    frame.axes[2] = boxes[0].frame.axes[normals[0]];
-    frame.axes[0] = boxes[0].frame.axes[(normals[0]+1)%3];
-    frame.axes[1] = frame.axes[2].cross(frame.axes[0]).normalized();
-    std::array<std::array<Interval, 2>, 2> heights;
-    double scale = 0;
-    for (int i = 0; i < 2; ++i) pad.bodies[i] = rectangle(model, boxes[i], frame, normals[i], heights[i], scale, context);
-    const auto n = frame.axes[2];
-    // Subtraction of nearby values along an exact world axis preserves the
-    // imported levels. An oblique dot product has a small arithmetic allowance.
-    const bool cartesian = (n.x == 0) + (n.y == 0) + (n.z == 0) == 2;
-    const double arithmetic = cartesian ? 0. : 32 * std::numeric_limits<double>::epsilon() * scale;
-    frame.roundoff = 32 * std::numeric_limits<double>::epsilon() * scale;
-    for (const auto& body : heights) for (const auto& cap : body)
-        frame.roundoff = std::max(frame.roundoff, arithmetic + 4*(cap[1]-cap[0]));
-    need(frame.roundoff <= 1e-10, Reason::UnsupportedBody);
     pad.overlap = clip(pad.bodies[0], pad.bodies[1], context);
     const double area2d = polygonArea(pad.overlap);
     need(std::isfinite(area2d) && area2d > 0, Reason::PartialFaceContact);
-    const int lower = pad.bodies[0].z[0] <= pad.bodies[1].z[0] ? 0 : 1;
     const int upper = 1-lower;
     // An almost-parallel cap can cross the plane; overlapping projected
     // height intervals alone then falsely resemble a bonded face. Compare
@@ -187,8 +194,8 @@ void certify(const OcctModel& model, OcctPadContact& pad, Context& context) {
     const double angularResolution = 8 * std::numeric_limits<double>::epsilon() +
                                      capA.angularUncertainty + capB.angularUncertainty;
     need(capA.normal.cross(capB.normal).norm() <= std::min(2e-12, angularResolution), Reason::UnsupportedBody);
-    const auto& top = heights[lower][1];
-    const auto& bottom = heights[upper][0];
+    const auto& top = lowerHeights[1];
+    const auto& bottom = upperHeights[0];
     auto& measurements = contact.measurements.emplace();
     measurements.bodyTags = {contact.firstBodyTag, contact.secondBodyTag};
     if (bottom[0]-arithmetic > top[1]+arithmetic) {
@@ -202,13 +209,11 @@ void certify(const OcctModel& model, OcctPadContact& pad, Context& context) {
         measurements.overlapVolume = area2d * depth;
         throw Stop{Reason::MaterialOverlap};
     }
-    const double z = std::midpoint(std::max(top[0], bottom[0])-arithmetic, std::min(top[1], bottom[1])+arithmetic);
-    pad.bodies[lower].z[1] = pad.bodies[upper].z[0] = z;
     auto& patch = contact.footprint;
-    patch.frame = frame;
+    patch.frame = pad.frame;
     patch.area = area2d;
     patch.normalAxis = 2;
-    patch.lower = patch.upper = {pad.overlap[0].u, pad.overlap[0].v, z};
+    patch.lower = patch.upper = {pad.overlap[0].u, pad.overlap[0].v, 0};
     for (const auto p : pad.overlap) {
         patch.lower.x = std::min(patch.lower.x, p.u);
         patch.lower.y = std::min(patch.lower.y, p.v);
@@ -233,36 +238,133 @@ void certify(const OcctModel& model, OcctPadContact& pad, Context& context) {
          Reason::GeometryError);
     measurements.relation = "face_contact";
 }
+
+void certify(const OcctModel& model, const std::vector<int>& tags, OcctPadAssembly& assembly, Context& context) {
+    std::vector<OcctBoxGridSource> boxes;
+    for (int tag : tags) boxes.push_back(certifyIndependentBox(model, tag, context));
+    const auto normals = commonAxis(boxes);
+    auto& frame = assembly.frame;
+    frame.identity = false;
+    frame.origin = model.vertex(boxes[0].block.vertexClassifications[0].tag)->position();
+    frame.axes[2] = boxes[0].frame.axes[normals[0]];
+    frame.axes[0] = boxes[0].frame.axes[(normals[0]+1)%3];
+    frame.axes[1] = frame.axes[2].cross(frame.axes[0]).normalized();
+    std::vector<CapHeights> heights(tags.size());
+    double scale = 0, projectedCornerError = 0;
+    for (std::size_t i = 0; i < tags.size(); ++i)
+        assembly.bodies.push_back(rectangle(model, boxes[i], frame, normals[i], heights[i], scale,
+                                            projectedCornerError, context));
+    const auto n = frame.axes[2];
+    // Original world-axis levels can be compared without a dot-product tolerance.
+    const bool cartesian = (n.x == 0) + (n.y == 0) + (n.z == 0) == 2;
+    frame.roundoff = 32 * std::numeric_limits<double>::epsilon() * scale;
+    const double arithmetic = cartesian ? 0. : frame.roundoff;
+    for (const auto& body : heights) for (const auto& cap : body)
+        frame.roundoff = std::max(frame.roundoff, arithmetic + 4*(cap[1]-cap[0]));
+    need(frame.roundoff <= 1e-10, Reason::UnsupportedBody);
+    // Bound both original solids' excursions from the ideal projected loops
+    // before using a separating axis to skip the native contact checks.
+    const double separationUncertainty = frame.roundoff + 2 * projectedCornerError;
+
+    std::vector<int> caps(tags.size(), -1);
+    for (std::size_t j = 1; j < tags.size(); ++j) {
+        for (std::size_t i = 0; i < j; ++i) {
+            context.tick();
+            const auto& a = assembly.bodies[i];
+            const auto& b = assembly.bodies[j];
+            if (tags.size() > 2 && separatedFootprints(a, b, separationUncertainty)) continue;
+            auto& pad = assembly.contacts.emplace_back();
+            pad.contact.firstBodyTag = tags[i];
+            pad.contact.secondBodyTag = tags[j];
+            pad.frame = frame;
+            pad.bodies = {a, b};
+            const bool aLower = a.z[0] <= b.z[0];
+            certifyPatch(model, pad, heights[aLower ? i : j], heights[aLower ? j : i], aLower ? 0 : 1,
+                         arithmetic, context);
+            const int ac = aLower ? 1 : 0, bc = 1-ac;
+            // A plate can participate twice, but through the same original face.
+            need((caps[i] < 0 || caps[i] == ac) && (caps[j] < 0 || caps[j] == bc), Reason::UnsupportedBody);
+            caps[i] = ac;
+            caps[j] = bc;
+        }
+    }
+    need(assembly.contacts.size() == tags.size()-1, Reason::PartialFaceContact);
+    // Pairwise plane coincidences do not guarantee all three have a common
+    // representable plane. Intersect all original mating-cap intervals.
+    double lo = -std::numeric_limits<double>::infinity(), hi = -lo;
+    for (std::size_t i = 0; i < tags.size(); ++i) {
+        need(caps[i] >= 0, Reason::PartialFaceContact);
+        const auto& interval = heights[i][caps[i]];
+        lo = std::max(lo, interval[0]-arithmetic);
+        hi = std::min(hi, interval[1]+arithmetic);
+    }
+    need(lo <= hi, Reason::PartialFaceContact);
+    const double z = std::midpoint(lo, hi);
+    for (std::size_t i = 0; i < tags.size(); ++i) assembly.bodies[i].z[caps[i]] = z;
+    for (auto& pad : assembly.contacts) {
+        auto& patch = pad.contact.footprint;
+        patch.lower.z = patch.upper.z = z;
+        for (unsigned i = 0; i < 2; ++i) {
+            const int cap = pad.bodies[i].capFaces[1] == patch.faceTags[i] ? 1 : 0;
+            pad.bodies[i].z[cap] = z;
+        }
+    }
+}
 } // namespace
 
-OcctPadContact admitOcctPadContact(const OcctModel& model, int firstBodyTag, int secondBodyTag,
-                                   const OcctBoxContactOptions& options) noexcept {
+OcctPadAssembly admitOcctPadAssembly(const OcctModel& model, const std::vector<int>& tags,
+                                     const OcctBoxContactOptions& options) noexcept {
     using namespace boxContact;
-    OcctPadContact result;
-    auto& contact = result.contact;
-    contact.firstBodyTag = firstBodyTag;
-    contact.secondBodyTag = secondBodyTag;
-    Context context{options, contact.workUsed};
+    OcctPadAssembly result;
+    Context context{options, result.workUsed};
     std::string before;
     try {
         validate(options, context);
-        need(firstBodyTag != secondBodyTag && model.solids().size() == 2, Reason::InvalidRequest);
+        need((tags.size() == 2 || tags.size() == 3) && model.solids().size() == tags.size(), Reason::InvalidRequest);
+        for (int tag : tags) need(std::count(tags.begin(), tags.end(), tag) == 1, Reason::InvalidRequest);
         context.tick();
         before = snapshot(model, options.maximumSnapshotBytes);
-        certify(model, result, context);
+        certify(model, tags, result, context);
         context.tick();
-        contact.sourceImmutabilityVerified = unchanged(model, before, options);
-        need(contact.sourceImmutabilityVerified, Reason::SourceChanged);
-        contact.reason = Reason::None;
-        contact.admitted = true;
-    } catch (const Stop& stopped) { contact.reason = stopped.reason; }
-    catch (const Standard_OutOfMemory&) { contact.reason = Reason::AllocationFailed; }
-    catch (const std::bad_alloc&) { contact.reason = Reason::AllocationFailed; }
-    catch (...) { contact.reason = Reason::InternalError; }
-    if (!contact.admitted && !before.empty()) {
-        contact.sourceImmutabilityVerified = unchanged(model, before, options);
-        if (!contact.sourceImmutabilityVerified) contact.reason = Reason::SourceChanged;
+        result.reason = Reason::None;
+    } catch (const Stop& stopped) { result.reason = stopped.reason; }
+    catch (const Standard_OutOfMemory&) { result.reason = Reason::AllocationFailed; }
+    catch (const std::bad_alloc&) { result.reason = Reason::AllocationFailed; }
+    catch (...) { result.reason = Reason::InternalError; }
+    if (!before.empty()) {
+        result.sourceImmutabilityVerified = unchanged(model, before, options);
+        if (!result.sourceImmutabilityVerified) result.reason = Reason::SourceChanged;
     }
+    if (result.reason == Reason::None) {
+        for (auto& pad : result.contacts) {
+            pad.contact.admitted = pad.contact.sourceImmutabilityVerified = true;
+            pad.contact.reason = Reason::None;
+        }
+        if (tags.size() == 2) result.measurements = result.contacts.front().contact.measurements;
+    } else {
+        if (result.sourceImmutabilityVerified && !result.contacts.empty()) {
+            const auto& failed = result.contacts.back().contact.measurements;
+            if (failed && (failed->gap > 0 || failed->overlapVolume > 0)) result.measurements = failed;
+        }
+        result.contacts.clear();
+        result.bodies.clear();
+    }
+    return result;
+}
+
+OcctPadContact admitOcctPadContact(const OcctModel& model, int firstBodyTag, int secondBodyTag,
+                                   const OcctBoxContactOptions& options) noexcept {
+    OcctPadContact result;
+    try {
+        auto assembly = admitOcctPadAssembly(model, {firstBodyTag, secondBodyTag}, options);
+        if (!assembly.contacts.empty()) result = std::move(assembly.contacts.front());
+        result.contact.reason = assembly.reason;
+        result.contact.workUsed = assembly.workUsed;
+        result.contact.sourceImmutabilityVerified = assembly.sourceImmutabilityVerified;
+        result.contact.measurements = assembly.measurements;
+    } catch (const std::bad_alloc&) { result.contact.reason = OcctBoxContactReason::AllocationFailed; }
+    result.contact.firstBodyTag = firstBodyTag;
+    result.contact.secondBodyTag = secondBodyTag;
     return result;
 }
 } // namespace paacs::geo::detail
