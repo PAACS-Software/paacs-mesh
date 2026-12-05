@@ -275,13 +275,12 @@ NativeCadBoxInterface measureBoxes(const Box& first, const Box& second) {
     else result.relation = "point_contact";
     return result;
 }
-OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowContained) {
+OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowPartial) {
     OcctBoxFootprint patch;
     patch.lower = {std::max(first.lower.x, second.lower.x), std::max(first.lower.y, second.lower.y),
                    std::max(first.lower.z, second.lower.z)};
     patch.upper = {std::min(first.upper.x, second.upper.x), std::min(first.upper.y, second.upper.y),
                    std::min(first.upper.z, second.upper.z)};
-    bool full = true, firstContains = true, secondContains = true;
     double area = 1;
     for (int axis = 0; axis < 3; ++axis) {
         const bool firstHigh = coord(first.upper, axis) == coord(second.lower, axis);
@@ -293,18 +292,15 @@ OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allo
         }
         const double loA = coord(first.lower, axis), hiA = coord(first.upper, axis);
         const double loB = coord(second.lower, axis), hiB = coord(second.upper, axis);
-        const double span = coord(patch.upper, axis) - coord(patch.lower, axis);
+        const double lo = coord(patch.lower, axis), hi = coord(patch.upper, axis);
+        const double span = hi - lo;
         need(span > 0, Reason::PartialFaceContact);
         area *= span;
-        full &= loA == loB && hiA == hiB;
-        firstContains &= loA <= loB && hiA >= hiB;
-        secondContains &= loB <= loA && hiB >= hiA;
+        patch.wholeFaces[0] &= lo == loA && hi == hiA;
+        patch.wholeFaces[1] &= lo == loB && hi == hiB;
     }
     need(patch.normalAxis >= 0 && std::isfinite(area) && area > 0, Reason::PartialFaceContact);
-    if (!full) {
-        need(allowContained && (firstContains || secondContains), Reason::PartialFaceContact);
-        patch.hostBodyTag = firstContains ? first.tag : second.tag;
-    }
+    need(allowPartial || !patch.needsImprint(), Reason::PartialFaceContact);
     patch.area = area;
     return patch;
 }
@@ -399,8 +395,8 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         need(result.measurements->overlapVolume == 0, Reason::MaterialOverlap);
         const auto material = common(first.native, second.native, context);
         need(!has(material, TopAbs_SOLID), Reason::MaterialOverlap);
-        result.footprint = contactFootprint(first, second, options.allowContainedFace);
-        if (result.footprint.hostBodyTag < 0)
+        result.footprint = contactFootprint(first, second, options.allowPartialFace);
+        if (!result.footprint.needsImprint())
             result.expectedFullFaceArea = result.footprint.area;
         else
             result.gridSources = {gridSource(model, first, context), gridSource(model, second, context)};

@@ -513,9 +513,17 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
     auto remaining = memory - nodes * bytesPerNode - cells;
     constexpr auto entryBytes = sizeof(std::pair<const QuadKey, Index>) + 4 * sizeof(void*);
     std::map<QuadKey, Index> faces;
-    // On a contained face keep the pad nodes as the representatives so its
-    // rim retains original CAD edge and corner classifications.
-    const unsigned primary = ranges[0].tag == contact.footprint.hostBodyTag ? 1 : 0;
+    const auto& patch = contact.footprint;
+    const auto onPatch = [&](const QuadKey& quad) {
+        if (!patch.needsImprint()) return true;
+        return std::all_of(quad.begin(), quad.end(), [&](const PointKey& p) {
+            return p[0] >= patch.lower.x && p[0] <= patch.upper.x &&
+                   p[1] >= patch.lower.y && p[1] <= patch.upper.y &&
+                   p[2] >= patch.lower.z && p[2] <= patch.upper.z;
+        });
+    };
+    // Keep the contained pad as the tie-breaker for equal CAD dimensions.
+    const unsigned primary = !patch.wholeFaces[0] && patch.wholeFaces[1] ? 1 : 0;
     const auto& first = ranges[primary];
     const auto& second = ranges[1-primary];
     for (Index i = first.begin; i < first.end; ++i) {
@@ -523,6 +531,7 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
         if (mesh.cell(i).type != mesh::CellType::Quad4 ||
             mesh.cell(i).onEntity.tag != contact.footprint.faceTags[primary]) continue;
         auto sorted = key(mesh.cellNodes(i));
+        if (!onPatch(sorted)) continue;
         std::sort(sorted.begin(), sorted.end());
         need(remaining >= entryBytes, NativeCadMeshReason::BudgetExceeded);
         remaining -= entryBytes;
@@ -538,10 +547,11 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
         if (face.type != mesh::CellType::Quad4 || face.onEntity.tag != contact.footprint.faceTags[1-primary]) continue;
         const auto* right = mesh.cellNodes(i);
         const auto ordered = key(right);
+        if (!onPatch(ordered)) continue;
         auto sorted = ordered;
         std::sort(sorted.begin(), sorted.end());
         const auto match = faces.find(sorted);
-        if (match == faces.end()) continue;
+        need(match != faces.end(), NativeCadMeshReason::UnresolvedBodyInterface);
         const auto leftCell = match->second;
         const auto* left = mesh.cellNodes(leftCell);
         const auto reference = key(left);
@@ -551,11 +561,16 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
              NativeCadMeshReason::UnresolvedBodyInterface);
         for (std::size_t k = 0; k < ordered.size(); ++k) {
             const auto j = (start + 4 - k) % 4;
-            auto& alias = partners[static_cast<std::size_t>(right[k])];
-            need(ordered[k] == reference[j] && (alias == kInvalidIndex || alias == left[j]),
+            // A clipped rim can follow the CAD edge of either body. Keep the
+            // most specific classification at each shared point (vertex, edge, face).
+            Index keep = left[j], remove = right[k];
+            if (mesh.nodeClass(remove).dim < mesh.nodeClass(keep).dim) std::swap(keep, remove);
+            auto& alias = partners[static_cast<std::size_t>(remove)];
+            need(ordered[k] == reference[j] && partners[static_cast<std::size_t>(keep)] == kInvalidIndex &&
+                 (alias == kInvalidIndex || alias == keep),
                  NativeCadMeshReason::UnresolvedBodyInterface);
             if (alias == kInvalidIndex) ++report.interfaceCornerNodes;
-            alias = left[j];
+            alias = keep;
         }
         const auto a = mesh.node(right[0]);
         const auto b = mesh.node(right[1]);
@@ -565,7 +580,8 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
         discard[static_cast<std::size_t>(leftCell)] = discard[static_cast<std::size_t>(i)] = true;
         ++report.interfaceQuads;
     }
-    need(report.interfaceQuads > 0 && finite(area) && std::abs(area - nativeArea) <= 1e-10 * nativeArea,
+    need(report.interfaceQuads > 0 && report.interfaceQuads == faces.size() &&
+         finite(area) && std::abs(area - nativeArea) <= 1e-10 * nativeArea,
          NativeCadMeshReason::UnresolvedBodyInterface);
 
     report.interfaceFaceTags = contact.footprint.faceTags;
@@ -587,8 +603,8 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
         std::array<Index, 8> ids{};
         need(width <= ids.size(), NativeCadMeshReason::InternalError);
         for (std::size_t k = 0; k < width; ++k) {
-            const auto primary = partners[static_cast<std::size_t>(old[k])];
-            ids[k] = remap[static_cast<std::size_t>(primary == kInvalidIndex ? old[k] : primary)];
+            const auto partner = partners[static_cast<std::size_t>(old[k])];
+            ids[k] = remap[static_cast<std::size_t>(partner == kInvalidIndex ? old[k] : partner)];
             need(ids[k] != kInvalidIndex, NativeCadMeshReason::InternalError);
         }
         joined.addCell(cell.type, std::span<const Index>(ids.data(), width), cell.onEntity);
@@ -2140,14 +2156,14 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             const std::pair<int,int> pair{solids[j]->tag(),solids[i]->tag()};
             if (mappedPair) {
                 auto options = boxContactOptions(o, work, cachedBoxCertificates);
-                options.allowContainedFace = true;
+                options.allowPartialFace = true;
                 auto admission = detail::admitOcctBoxFaceContact(model, pair.first, pair.second, options);
                 work.tick(admission.workUsed);
                 checkBoxContactFailure(admission.reason);
                 if (admission.sourceImmutabilityVerified)
                     out.hex->boxInterface = admission.measurements;
                 need(admission.admitted && admission.sourceImmutabilityVerified, NativeCadMeshReason::UnresolvedBodyInterface);
-                if (admission.footprint.hostBodyTag >= 0) {
+                if (admission.footprint.needsImprint()) {
                     const auto& h = *o.hex;
                     need(!h.quadratic && h.divisions == std::array<std::uint32_t,3>{} &&
                          h.endToStartRatios == std::array<double,3>{1,1,1}, NativeCadMeshReason::UnsupportedControl);
@@ -2225,7 +2241,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
                 nativeSurface=nativeContactCylinder(model,view,local,o,body,report,work);
                 if(r.faces.contains(2))report.startFaceTag=r.faces.at(2);if(r.faces.contains(3))report.endFaceTag=r.faces.at(3);
             }
-            if (mappedContact && mappedContact->footprint.hostBodyTag >= 0) {
+            if (mappedContact && mappedContact->footprint.needsImprint()) {
                 PhaseTimer generating(out.generationSeconds);
                 const bool first = solid->tag() == mappedContact->firstBodyTag;
                 const auto divisions = meshImprintedBox(mappedContact->gridSources[first ? 0 : 1],

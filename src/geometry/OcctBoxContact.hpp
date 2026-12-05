@@ -39,13 +39,15 @@ struct OcctBoxContactOptions {
     std::uint64_t maximumWorkingBytes = 512ULL * 1024 * 1024;
     const std::atomic<bool>* cancellation = nullptr;
     OcctBoxCertificateSession* certificateSession = nullptr;
-    bool allowContainedFace = false;
+    bool allowPartialFace = false;
 };
-// Coordinates are exact bounds of the certified boxes. A negative host tag
-// denotes two complete faces. Face tags follow the order of the body arguments.
+// Exact intersection of the contacting rectangles. Both arrays follow the
+// body argument order. An overhang can leave part of each original face exposed.
 struct OcctBoxFootprint {
     Vec3 lower{}, upper{};
-    int normalAxis = -1, hostBodyTag = -1;
+    int normalAxis = -1;
+    std::array<bool, 2> wholeFaces{true, true};
+    bool needsImprint() const noexcept { return !wholeFaces[0] || !wholeFaces[1]; }
     std::array<int, 2> faceTags{-1, -1};
     double area = 0;
 };
@@ -61,12 +63,12 @@ struct OcctBoxFaceContactOutcome {
     double nativeSkinArea = 0, expectedFullFaceArea = 0;
     OcctBoxFootprint footprint;
     std::optional<NativeCadBoxInterface> measurements;
-    std::array<OcctBoxGridSource, 2> gridSources; // populated for a contained face
+    std::array<OcctBoxGridSource, 2> gridSources; // populated for a partial face join
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
 // corners and complete native expected-box Common volume. Material overlap,
-// edge and point contacts are refused. A contained rectangular face (including flush edges)
-// requires allowContainedFace. Native operations use deep
+// edge and point contacts are refused. Partial rectangular contacts
+// require allowPartialFace. Native operations use deep
 // copies. The caller must still pair every contact triangle exactly, uniquely
 // and with opposite winding, and compare its summed area with nativeSkinArea.
 OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel&, int firstBodyTag,

@@ -103,7 +103,7 @@ struct NativeCadHexReport {
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;
     // Strict Hex8/Hex27 on an affine block, two compatible axis-aligned
-    // blocks with a full shared face or contained Hex8 footprint, one straight
+    // blocks with a full shared face or partial rectangular Hex8 footprint, one straight
     // annulus or a planar polygonal sweep.
     // Requires HexDominant elements and ConformingDomain assembly policy.
     std::optional<CadHexControl> hex;
