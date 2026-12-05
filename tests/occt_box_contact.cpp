@@ -180,26 +180,29 @@ int main() {
         for (int normal = 0; normal < 3; ++normal) {
             for (bool below : {false, true}) {
                 for (bool padFirst : {false, true}) {
-                  for (const auto [x,y] : {std::pair{-1.,-1.}, std::pair{-3.,-1.}, std::pair{1.,1.}}) {
-                    auto assembly = containedPair(normal, padFirst, below, x, y);
-                    const auto originalShape = snapshot(*assembly.model);
-                    mesh::Mesh output;
-                    const auto mesh = geo::meshNativeCad(*assembly.model, imprinted, output);
-                    require(mesh.published && mesh.audit.valid && mesh.hex && mesh.hex->interfaceQuads == 6 &&
-                            std::abs(mesh.hex->interfaceArea - 2) < 1e-12 &&
-                            std::abs(mesh.quality.totalVolume - 26) < 1e-10 &&
-                            snapshot(*assembly.model) == originalShape,
-                            "contained, edge and corner pads share an audited patch in every orientation and order");
-                  }
+                    for (const auto [x,y] : {std::pair{-1.,-1.}, std::pair{-3.,-1.}, std::pair{1.,1.}}) {
+                        auto assembly = containedPair(normal, padFirst, below, x, y);
+                        const auto originalShape = snapshot(*assembly.model);
+                        mesh::Mesh output;
+                        const auto mesh = geo::meshNativeCad(*assembly.model, imprinted, output);
+                        require(mesh.published && mesh.audit.valid && mesh.hex && mesh.hex->interfaceQuads == 6 &&
+                                mesh.hex->interfaceCornerNodes == 12 && std::abs(mesh.hex->interfaceArea - 2) < 1e-12 &&
+                                std::abs(mesh.quality.totalVolume - 26) < 1e-10 &&
+                                snapshot(*assembly.model) == originalShape,
+                                "contained, edge and corner pads share an audited patch in every orientation and order");
+                    }
                 }
             }
         }
         for (double dz : {.01, -.01, 1e-8, -1e-8}) {
-            const auto displaced = pair({1,1,1+dz}, BRepPrimAPI_MakeBox(4,3,1).Shape());
-            const auto refused = geo::meshNativeCad(*displaced.model, imprinted, joined);
-            require(!refused.published && refused.reason == geo::NativeCadMeshReason::UnresolvedBodyInterface &&
-                    refused.destinationUnchanged && bytes(joined) == joinedBytes,
-                    "a gap or material overlap never welds nodes or changes the destination");
+            for (const auto [x,y] : {std::pair{1.,1.}, std::pair{0.,1.}, std::pair{3.,2.}}) {
+                const auto displaced = pair({x,y,1+dz}, BRepPrimAPI_MakeBox(4,3,1).Shape());
+                const auto refused = geo::meshNativeCad(*displaced.model, imprinted, joined);
+                require(!refused.published && refused.reason == geo::NativeCadMeshReason::UnresolvedBodyInterface &&
+                        refused.destinationUnchanged && bytes(joined) == joinedBytes && refused.hex &&
+                        refused.hex->boxInterface && refused.hex->interfaceQuads == 0,
+                        "a measured gap or material overlap preserves the destination at every pad position");
+            }
         }
         auto limitedGrid = imprinted;
         limitedGrid.geometry.maximumNodes = 3;

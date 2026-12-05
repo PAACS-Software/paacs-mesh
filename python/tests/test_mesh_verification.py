@@ -47,6 +47,8 @@ class MeshVerificationTests(unittest.TestCase):
                 self.assertEqual({key for key, n in report["volume_cell_counts"].items() if n}, expected)
                 self.assertEqual(report["certified_cells"], sum(report["volume_cell_counts"].values()))
                 self.assertEqual(mesh.audit(require_boundary=True), report)
+                measured = pm.audit_archive(native, interfaces=True)
+                self.assertEqual(measured["interfaces"], None if expected & {"tet10", "hex27"} else [])
 
     def test_perturbed_archive_is_not_qualified(self):
         mesh = self.box.mesh(.35, family="tet")
@@ -84,9 +86,10 @@ class MeshVerificationTests(unittest.TestCase):
                 self.assertEqual(result["cells_checked"], mesh.cell_count)
                 self.assertEqual(mesh.verify_export(exchange), result)
             arguments = [sys.executable, "-m", "paacs_mesh"]
-            audit = subprocess.run(arguments + ["audit", str(archive), "--require-boundary", "--json"],
+            audit = subprocess.run(arguments + ["audit", str(archive), "--require-boundary", "--interfaces", "--json"],
                                    capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(audit.stdout)["certified_cells"], 8)
+            self.assertIsNone(json.loads(audit.stdout)["interfaces"])
             msh = archive.with_suffix(".msh")
             with msh.open("ab") as stream:
                 stream.write(b"unexpected record\n")
