@@ -668,6 +668,7 @@ int runNativeCadCli(int argc,char** argv) {
                       << ",\"divisions\":[" << h.actualDivisions[0] << ',' << h.actualDivisions[1] << ','
                       << h.actualDivisions[2] << "],\"interface_quads\":" << h.interfaceQuads
                       << ",\"curved\":" << (h.curved ? "true" : "false");
+            if (h.interfaceQuads) std::cout << ",\"interface_area\":" << JsonFinite{h.interfaceArea};
             if (h.interfaceQuads)
                 std::cout << ",\"interface_face_tags\":[" << h.interfaceFaceTags[0] << ',' << h.interfaceFaceTags[1] << ']';
             if (h.elevation)

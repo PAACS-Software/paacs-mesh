@@ -6,6 +6,7 @@
 #include "OcctBoxContact.hpp"
 #include "OcctModelInternal.hpp"
 #include "paacs/predicates/Predicates.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepGProp.hxx>
@@ -219,6 +220,37 @@ TopoDS_Shape skin(const TopoDS_Shape& source, Context& context) {
     }
     return result;
 }
+OcctBoxGridSource gridSource(const OcctModel& model, const Box& box, Context& context) {
+    OcctBoxGridSource source{box.lower, box.upper, {}};
+    auto& block = source.block;
+    block.volumeClassification = {3, box.tag};
+    const auto& hex = topo::traits(topo::ElementType::Hex8);
+    for (unsigned i = 0; i < hex.cornerCount; ++i) {
+        const auto p = hex.refCoords[i];
+        const unsigned mask = unsigned(p.x > 0) + 2 * unsigned(p.y > 0) + 4 * unsigned(p.z > 0);
+        block.vertexClassifications[i] = {0, box.corners[mask]->tag()};
+    }
+    // Collect actual CAD edge tags by endpoint pair, independent of wire winding.
+    std::map<std::pair<int, int>, int> edges;
+    for (const int face : box.faceTags)
+        for (const auto& wire : model.boundaryUses(face))
+            for (const auto& edge : wire.edges) {
+                context.tick();
+                edges[std::minmax(edge.startVertexTag, edge.endVertexTag)] = edge.edgeTag;
+            }
+    for (unsigned i = 0; i < hex.edgeCount; ++i) {
+        const auto e = hex.edges[i];
+        const auto found = edges.find(std::minmax(block.vertexClassifications[e.a].tag,
+                                                 block.vertexClassifications[e.b].tag));
+        need(found != edges.end(), Reason::UnsupportedBody);
+        block.edgeClassifications[i] = {1, found->second};
+    }
+    // StructuredBlockFace order is -Z, +Z, -Y, +X, +Y, -X.
+    constexpr std::array<int, 6> sides{4, 5, 2, 1, 3, 0};
+    for (std::size_t i = 0; i < sides.size(); ++i)
+        block.boundaryClassifications[i] = {2, box.sideTags[sides[i]]};
+    return source;
+}
 OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowContained) {
     OcctBoxFootprint patch;
     patch.lower = {std::max(first.lower.x, second.lower.x), std::max(first.lower.y, second.lower.y),
@@ -341,7 +373,10 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         const auto material = common(first.native, second.native, context);
         need(!has(material, TopAbs_SOLID), Reason::MaterialOverlap);
         result.footprint = contactFootprint(first, second, options.allowContainedFace);
-        if (result.footprint.hostBodyTag < 0) result.expectedFullFaceArea = result.footprint.area;
+        if (result.footprint.hostBodyTag < 0)
+            result.expectedFullFaceArea = result.footprint.area;
+        else
+            result.gridSources = {gridSource(model, first, context), gridSource(model, second, context)};
         const auto nativeSkin = common(skin(first.native, context), skin(second.native, context), context);
         need(has(nativeSkin, TopAbs_FACE), Reason::PartialFaceContact);
         context.tick(); result.nativeSkinArea = area(nativeSkin);
