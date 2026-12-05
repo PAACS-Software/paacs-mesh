@@ -117,14 +117,14 @@ checks the actual mapped CAD boundary samples and integrated volume, in
 addition to the whole-cell Jacobians. The default Hex27 geometry follows the
 linear Hex8 map.
 
-Two compatible axis-aligned blocks can use one mapped recipe with
+Connected assemblies of compatible axis-aligned blocks can use one mapped recipe with
 `assembly="conforming"`. A full-face join needs matching quad grids.
 For partial contact, automatic Hex8 sizing splits both faces along the
 boundary of their rectangular intersection. This supports pads inside the
 plate, flush with its rim, or overhanging an edge or corner. The two bodies
 share nodes across the contact patch, including its perimeter. The exposed
 plate and the underside of the overhang each retain their original CAD
-face tag. Both solids retain their original body tags.
+face tag. Each solid retains its original body tag.
 
 ```python
 part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
@@ -133,16 +133,37 @@ interface = mesh.report["hex"]
 print(interface["interface_quads"], interface["interface_area"])  # 6, 2.0 mm²
 ```
 
-`interface_face_tags` identifies both original CAD faces in body order.
+For a plate carrying several pads, `mesh.report["hex"]["interfaces"]` has
+one row per joined body pair. The rows identify the original bodies and their
+matching CAD faces in the same order. Each row reports the matched quad count,
+distinct shared Hex8 node count and contact area in mm².
+
+```python
+part = pm.read_step("tests/fixtures/cad/engineering/two_unequal_pads.step")
+mesh = part.mesh(.7, family="hex", method="mapped", assembly="conforming")
+for row in mesh.report["hex"]["interfaces"]:
+    print(row["body_tags"], row["face_tags"], row["shared_quads"], row["shared_nodes"], row["area"])
+```
+
+In this STEP file the two pad footprints measure 3 and 6 mm². The plate
+shares nodes with each pad. The pads share zero nodes with one another.
+In `three_body_stack.step` the plate-to-middle contact measures 12 mm² and
+the middle-to-top contact measures 3 mm². The top and plate share zero nodes.
+`interface_quads` and `interface_area` total all contacts, and
+`interface_corner_nodes` counts distinct shared Hex8 corner nodes.
+For a single contact, `interface_face_tags` identifies its two CAD faces.
+These counts describe the linear grid before any whole-face Hex27 elevation.
+
 The shared quads are internal faces of the Hex8 cells. Only the exterior
-quads appear in the boundary mesh. A positive gap, material overlap, or
-contact along only a line or point returns `unresolved_body_interface`. For
+quads appear in the boundary mesh. A gap that disconnects a body, material
+overlap, or contact along only a line or point returns `unresolved_body_interface`. For
 two certified axis-aligned boxes, `hex.cad_interface` in the meshing report
 identifies the bodies, geometric relation, shortest gap in mm and material
 overlap in mm³. These measurements are also available on
 `MeshingError.report["hex"]["cad_interface"]` when a join is refused.
-Explicit divisions, nonuniform grading, and quadratic order on a partial
-patch return `unsupported_control`.
+Assemblies with any partial patch use automatic linear Hex8 sizing.
+Explicit divisions, nonuniform grading, and quadratic order on these
+assemblies return `unsupported_control`.
 
 For example, `overhang_corner_pad.step` places a 2 × 1 mm pad across two
 plate edges. Its contact rectangle measures 1 × 0.5 mm, leaving 1.5 mm² of

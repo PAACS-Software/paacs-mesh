@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Qualify pad-on-plate contact using the public STEP API and archived node IDs."""
 from collections import Counter, defaultdict
+from itertools import combinations
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,12 @@ PADS = ((PAD, 2., 1.), (PAD.with_name("flush_edge_pad.step"), 0., 1.),
 MAPPED = dict(family="hex", method="mapped", assembly="conforming")
 HEX_FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
              (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+# Each contact identifies its lower and upper body by their distinct volumes,
+# then gives the rectangle as (left, right, bottom, top, z), in millimetres.
+MULTI_PADS = {
+    "two_unequal_pads.step": ((40, 3, (1, 3, 1, 2.5, 1)), (40, 6, (4, 7, 2, 4, 1))),
+    "three_body_stack.step": ((40, 12, (1, 5, 1, 4, 1)), (12, 3, (2, 4, 1.5, 3, 2))),
+}
 
 
 def rectangle_area(xyz):
@@ -31,7 +39,32 @@ def pad_footprint(x0, y0):
     return max(0., x0), min(6., x0 + 2.), max(0., y0), min(4., y0 + 1.)
 
 
-class PartialFaceHexTests(unittest.TestCase):
+class SavedHexMeshChecks(unittest.TestCase):
+    def read_hex_incidence(self, archive):
+        uses = defaultdict(list)
+        skin = {}
+        volume = Counter()
+        body_nodes = defaultdict(set)
+        for cell in archive.cells:
+            if cell.dimension == 2:
+                self.assertEqual(cell.kind, 4)  # Quad4
+                key = tuple(sorted(cell.nodes))
+                self.assertNotIn(key, skin)
+                skin[key] = cell.tag
+                continue
+            self.assertEqual((cell.dimension, cell.kind), (3, 8))  # Hex8
+            body_nodes[cell.tag].update(cell.nodes)
+            points = [archive.points[n] for n in cell.nodes]
+            volume[cell.tag] += math.prod(max(c) - min(c) for c in zip(*points))
+            for face in HEX_FACES:
+                loop = tuple(cell.nodes[i] for i in face)
+                uses[tuple(sorted(loop))].append((cell.tag, loop))
+        self.assertEqual(set(skin), {key for key, owners in uses.items() if len(owners) == 1})
+        self.assertTrue(all(len(owners) <= 2 for owners in uses.values()))
+        return uses, skin, volume, body_nodes
+
+
+class PartialFaceHexTests(SavedHexMeshChecks):
     def write_placed_pad(self, source, destination, dx=0., dy=0., dz=0.):
         original = source.read_text(encoding="ascii")
         # #20 is the pad occurrence's placement origin. Keep both B-reps intact.
@@ -61,29 +94,10 @@ class PartialFaceHexTests(unittest.TestCase):
                 mesh.write_archive(path)
                 archive = read_archive(path)
                 # Independently rebuild face incidence from Hex8 connectivity.
-                uses = defaultdict(list)
-                skin = {}
-                volume = Counter()
-                body_nodes = defaultdict(set)
-                for cell in archive.cells:
-                    if cell.dimension == 2:
-                        self.assertEqual(cell.kind, 4)  # Quad4
-                        key = tuple(sorted(cell.nodes))
-                        self.assertNotIn(key, skin)
-                        skin[key] = cell.tag
-                        continue
-                    self.assertEqual((cell.dimension, cell.kind), (3, 8))  # Hex8
-                    body_nodes[cell.tag].update(cell.nodes)
-                    points = [archive.points[n] for n in cell.nodes]
-                    volume[cell.tag] += math.prod(max(c) - min(c) for c in zip(*points))
-                    for face in HEX_FACES:
-                        loop = tuple(cell.nodes[i] for i in face)
-                        uses[tuple(sorted(loop))].append((cell.tag, loop))
+                uses, skin, volume, body_nodes = self.read_hex_incidence(archive)
                 self.assertEqual(set(volume), set(part.body_tags))
                 for actual, exact in zip(sorted(volume.values()), [2., 24.]):
                     self.assertAlmostEqual(actual, exact)
-                self.assertEqual(set(skin), {key for key, owners in uses.items() if len(owners) == 1})
-                self.assertTrue(all(len(owners) <= 2 for owners in uses.values()))
                 hex_report = mesh.report["hex"]
                 self.assertEqual(hex_report["interface_face_tags"], [mating_faces[tag] for tag in part.body_tags])
                 exposed_tags = set(part.face_tags)
@@ -211,3 +225,159 @@ class PartialFaceHexTests(unittest.TestCase):
             path = Path(directory) / "low_edge.step"
             self.write_placed_pad(PAD.with_name("flush_edge_pad.step"), path, dx=-.25)
             self.check_pad_incidence(pm.read_step(path), -.25, 1.)
+
+
+class MultiBodyHexTests(SavedHexMeshChecks):
+    def check_saved_contacts(self, part, contacts, size, destination):
+        mesh = part.mesh(size, **MAPPED)
+        mesh.write_archive(destination)
+        archive = read_archive(destination)
+        # Match each solid using its imported material volume, independent of STEP traversal order.
+        bodies = part.inspect("bodies")["entities"]
+        self.assertEqual(len(bodies), 3)
+        tags = {}
+        for volume in {volume for lower, upper, _ in contacts for volume in (lower, upper)}:
+            tag, = (body["tag"] for body in bodies if math.isclose(body["volume"], volume))
+            tags[volume] = tag
+
+        faces, _, volumes, body_nodes = self.read_hex_incidence(archive)
+        self.assertEqual(set(body_nodes), set(tags.values()))
+        for volume, tag in tags.items():
+            self.assertAlmostEqual(volumes[tag], volume)
+        interfaces = defaultdict(list)
+        for uses in faces.values():
+            if len(uses) == 2 and uses[0][0] != uses[1][0]:
+                (a, loop), (b, other) = uses
+                start = other.index(loop[0])
+                self.assertEqual(loop, tuple(other[(start-i) % 4] for i in range(4)))
+                interfaces[tuple(sorted((a, b)))].append(loop)
+
+        saved = pm.audit_archive(destination, require_boundary=True, interfaces=True)
+        self.assertTrue(saved["valid"])
+        self.assertEqual(mesh.audit(interfaces=True)["interfaces"], saved["interfaces"])
+        expected = {tuple(sorted((tags[lower], tags[upper]))) for lower, upper, _ in contacts}
+        self.assertEqual(set(interfaces), expected)
+        report = mesh.report["hex"]
+        live_rows = report["interfaces"]
+        saved_rows = saved["interfaces"]
+        for rows in (live_rows, saved_rows):
+            self.assertCountEqual([tuple(sorted(row["body_tags"])) for row in rows], expected)
+        all_loops = [loop for loops in interfaces.values() for loop in loops]
+        self.assertEqual(report["interface_quads"], len(all_loops))
+        self.assertEqual(report["interface_corner_nodes"], len({n for loop in all_loops for n in loop}))
+        self.assertAlmostEqual(report["interface_area"], math.fsum(row["area"] for row in saved_rows))
+        for a, b in combinations(sorted(body_nodes), 2):
+            if (a, b) not in expected:
+                self.assertFalse(body_nodes[a] & body_nodes[b], "Separated bodies share node IDs")
+
+        for lower, upper, (left, right, bottom, top, z) in contacts:
+            a, b = tags[lower], tags[upper]
+            pair = tuple(sorted((a, b)))
+            loops = interfaces[pair]
+            nodes = {node for loop in loops for node in loop}
+            self.assertEqual(nodes, body_nodes[a] & body_nodes[b])
+            for tag in pair:
+                on_patch = {node for node in body_nodes[tag]
+                            if archive.points[node][2] == z and left <= archive.points[node][0] <= right
+                            and bottom <= archive.points[node][1] <= top}
+                self.assertEqual(nodes, on_patch)
+            area = math.fsum(rectangle_area([archive.points[n] for n in loop]) for loop in loops)
+            self.assertAlmostEqual(area, (right-left) * (top-bottom))
+            row, = (row for row in saved_rows if tuple(sorted(row["body_tags"])) == pair)
+            self.assertEqual((row["shared_faces"], row["opposite_faces"]), (len(loops), len(loops)))
+            self.assertEqual(row["shared_nodes"], len(nodes))
+            self.assertAlmostEqual(row["area"], area)
+            live, = (row for row in live_rows if tuple(sorted(row["body_tags"])) == pair)
+            lower_face, = part.select_faces(body=a, normal=[0, 0, 1], expect=1)
+            upper_face, = part.select_faces(body=b, normal=[0, 0, -1], expect=1)
+            self.assertEqual(dict(zip(live["body_tags"], live["face_tags"])), {a: lower_face, b: upper_face})
+            self.assertEqual((live["shared_quads"], live["shared_nodes"]), (len(loops), len(nodes)))
+            self.assertAlmostEqual(live["area"], area)
+
+    def test_unequal_pads_and_stack_share_only_their_contact_rectangles(self):
+        for fixture, contacts in MULTI_PADS.items():
+            part = pm.read_step(PAD.with_name(fixture))
+            for size in (.7, 10.):
+                with self.subTest(fixture=fixture, size=size), tempfile.TemporaryDirectory() as directory:
+                    self.check_saved_contacts(part, contacts, size, Path(directory) / "assembly.paacsmesh")
+
+    def test_displaced_third_body_refuses_the_conforming_assembly(self):
+        for fixture, contacts in MULTI_PADS.items():
+            source = PAD.with_name(fixture).read_text(encoding="ascii")
+            # STEP occurrence #24 belongs to the second pad or the cap.
+            origin = "#24 = CARTESIAN_POINT('',(0.,0.,0.));"
+            self.assertEqual(source.count(origin), 1)
+            for dz in (.01, -.01, 1e-8, -1e-8):
+                with self.subTest(fixture=fixture, dz=dz), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / fixture
+                    moved = f"#24 = CARTESIAN_POINT('',(0.,0.,{dz:.10f}));"
+                    path.write_text(source.replace(origin, moved), encoding="ascii")
+                    part = pm.read_step(path)
+                    if abs(dz) == .01:
+                        relations = part.body_relations(list(combinations(part.body_tags, 2)))["pairs"]
+                        self.assertCountEqual([row["relation"] for row in relations], [
+                            "face_contact", "disconnected", "disconnected" if dz > 0 else "material_overlap"])
+                    with self.assertRaises(pm.MeshingError) as refused:
+                        part.mesh(.7, **MAPPED)
+                    self.assertEqual(refused.exception.report["reason"], "unresolved_body_interface")
+                    report = refused.exception.report["hex"]
+                    self.assertEqual(report["interfaces"], [])
+                    self.assertEqual(report["interface_quads"], 0)
+                    lower, upper, (left, right, bottom, top, _) = contacts[-1]
+                    expected_pair = [body["tag"] for body in part.inspect("bodies")["entities"]
+                                     if any(math.isclose(body["volume"], v) for v in (lower, upper))]
+                    measured = report["cad_interface"]
+                    self.assertCountEqual(measured["body_tags"], expected_pair)
+                    self.assertEqual(measured["relation"], "gap" if dz > 0 else "material_overlap")
+                    self.assertAlmostEqual(measured["gap_mm"], max(dz, 0.), delta=1e-14)
+                    self.assertAlmostEqual(measured["overlap_mm3"], (right-left)*(top-bottom)*max(-dz, 0.),
+                                           delta=1e-14)
+
+    def test_reordered_unequal_pads(self):
+        fixture = "two_unequal_pads.step"
+        source = PAD.with_name(fixture).read_text(encoding="ascii")
+        # The three occurrences all have identity placements. Reverse their
+        # shell references to put the large pad first and the plate last.
+        shell = r"MANIFOLD_SOLID_BREP\('',(#\d+)\)"
+        shells = re.findall(shell, source)
+        self.assertEqual(len(shells), 3)
+        reverse_shells = iter(reversed(shells))
+        reordered = re.sub(shell, lambda _: f"MANIFOLD_SOLID_BREP('',{next(reverse_shells)})", source)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / fixture
+            path.write_text(reordered, encoding="ascii")
+            part = pm.read_step(path)
+            ordered = sorted(part.inspect("bodies")["entities"], key=lambda b: b["tag"])
+            self.assertEqual([round(body["volume"]) for body in ordered], [6, 3, 40])
+            self.check_saved_contacts(part, MULTI_PADS[fixture], .7, path.with_suffix(".paacsmesh"))
+
+    def test_triple_line_counts_distinct_nodes_once(self):
+        # Shift the large pad against the side of the small one. The two
+        # horizontal patches and one vertical patch now share a single line.
+        fixture = "two_unequal_pads.step"
+        source = PAD.with_name(fixture).read_text(encoding="ascii")
+        origin = "#24 = CARTESIAN_POINT('',(0.,0.,0.));"
+        self.assertEqual(source.count(origin), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / fixture
+            path.write_text(source.replace(origin, "#24 = CARTESIAN_POINT('',(-1.,0.,0.));"), encoding="ascii")
+            mesh = pm.read_step(path).mesh(.7, **MAPPED)
+            saved = path.with_suffix(".paacsmesh")
+            mesh.write_archive(saved)
+            archive = read_archive(saved)
+            _, _, _, body_nodes = self.read_hex_incidence(archive)
+            triple_nodes = set.intersection(*body_nodes.values())
+            self.assertEqual({archive.points[n] for n in triple_nodes}, {(3., 2., 1.), (3., 2.5, 1.)})
+            shared = [a & b for a, b in combinations(body_nodes.values(), 2)]
+            audit = pm.audit_archive(saved, require_boundary=True, interfaces=True)
+            self.assertTrue(audit["valid"])
+            rows = audit["interfaces"]
+            self.assertEqual(len(rows), 3)
+            for area, expected in zip(sorted(row["area"] for row in rows), (.5, 3., 6.)):
+                self.assertAlmostEqual(area, expected)
+            for row in rows:
+                a, b = row["body_tags"]
+                self.assertEqual(row["shared_nodes"], len(body_nodes[a] & body_nodes[b]))
+            count = mesh.report["hex"]["interface_corner_nodes"]
+            self.assertEqual(count, len(set.union(*shared)))
+            self.assertEqual(sum(row["shared_nodes"] for row in rows) - count, 2 * len(triple_nodes))
