@@ -119,10 +119,12 @@ linear Hex8 map.
 
 Two compatible axis-aligned blocks can use one mapped recipe with
 `assembly="conforming"`. A full-face join needs matching quad grids.
-For a rectangular pad on a larger planar face, including one flush with an
-edge or corner, automatic Hex8 sizing splits the plate at the pad edges and uses the same nodes
-on the shared patch. Both solids retain their original body tags, and
-the exposed portion of the plate retains its original face tag.
+For partial contact, automatic Hex8 sizing splits both faces along the
+boundary of their rectangular intersection. This supports pads inside the
+plate, flush with its rim, or overhanging an edge or corner. The two bodies
+share nodes across the contact patch, including its perimeter. The exposed
+plate and the underside of the overhang each retain their original CAD
+face tag. Both solids retain their original body tags.
 
 ```python
 part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
@@ -133,14 +135,19 @@ print(interface["interface_quads"], interface["interface_area"])  # 6, 2.0 mm²
 
 `interface_face_tags` identifies both original CAD faces in body order.
 The shared quads are internal faces of the Hex8 cells. Only the exterior
-quads appear in the boundary mesh. A positive gap, overlapping material,
-or a pad that overhangs the plate returns `unresolved_body_interface`. For
+quads appear in the boundary mesh. A positive gap, material overlap, or
+contact along only a line or point returns `unresolved_body_interface`. For
 two certified axis-aligned boxes, `hex.cad_interface` in the meshing report
 identifies the bodies, geometric relation, shortest gap in mm and material
 overlap in mm³. These measurements are also available on
 `MeshingError.report["hex"]["cad_interface"]` when a join is refused.
-Explicit divisions, nonuniform grading, and quadratic order on a contained
+Explicit divisions, nonuniform grading, and quadratic order on a partial
 patch return `unsupported_control`.
+
+For example, `overhang_corner_pad.step` places a 2 × 1 mm pad across two
+plate edges. Its contact rectangle measures 1 × 0.5 mm, leaving 1.5 mm² of
+pad underside and 23.5 mm² of plate top exposed. At a 0.7 mm target size
+the two bodies share two quadrilaterals and six node IDs.
 
 ### Verify shared faces after saving
 
