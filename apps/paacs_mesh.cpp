@@ -42,7 +42,7 @@ void usage() {
               << "  paacs-mesh tet-box SIZE OUTPUT [--tet10] [--threads N] [--refine N]\n"
               << "  paacs-mesh tet-cylinder RADIUS HEIGHT SIZE OUTPUT [--tet10] [--threads N] "
                  "[--refine N]\n"
-              << "  paacs-mesh audit ARCHIVE [--require-boundary]\n"
+              << "  paacs-mesh audit ARCHIVE [--require-boundary] [--interfaces]\n"
               << "  paacs-mesh validate ARCHIVE\n"
               << "  paacs-mesh verify-export ARCHIVE EXCHANGE [--volume-only]\n"
               << "  paacs-mesh compare FIRST_ARCHIVE SECOND_ARCHIVE\n";
@@ -223,9 +223,16 @@ bool sameMesh(const paacs::mesh::Mesh &first, const paacs::mesh::Mesh &second) {
 }
 
 int runAudit(int argc, char **argv) {
-    if (argc < 3 || argc > 4 || (argc == 4 && std::string_view(argv[3]) != "--require-boundary")) {
+    if (argc < 3 || argc > 5) {
         usage();
         return kUsage;
+    }
+    paacs::mesh::VolumeQualificationLimits limits;
+    for (int i = 3; i < argc; ++i) {
+        const std::string_view option(argv[i]);
+        if (option == "--require-boundary" && !limits.requireBoundary) limits.requireBoundary = true;
+        else if (option == "--interfaces" && !limits.collectBodyInterfaces) limits.collectBodyInterfaces = true;
+        else { usage(); return kUsage; }
     }
     paacs::mesh::Mesh mesh;
     const auto loaded = paacs::sdk::readMeshArchive(argv[2], mesh);
@@ -233,8 +240,6 @@ int runAudit(int argc, char **argv) {
         std::cerr << "archive read failed\n";
         return kInput;
     }
-    paacs::mesh::VolumeQualificationLimits limits;
-    limits.requireBoundary = argc == 4;
     const auto audit = paacs::mesh::qualifyVolumeMesh(mesh, limits);
     std::cout << std::setprecision(17) << std::boolalpha
               << "{\"valid\":" << audit.valid << ",\"complete\":" << audit.complete
@@ -263,6 +268,25 @@ int runAudit(int argc, char **argv) {
               << ",\"nonconforming_nodes\":" << audit.nonconformingNodes << ",\"first_failing_cell\":";
     if (audit.firstFailingCell == paacs::kInvalidIndex) std::cout << "null";
     else std::cout << audit.firstFailingCell;
+    if (limits.collectBodyInterfaces) {
+        std::cout << ",\"interfaces\":";
+        if (!audit.bodyInterfacesMeasured) std::cout << "null";
+        else {
+            std::cout << '[';
+            bool first = true;
+            for (const auto& pair : audit.bodyInterfaces) {
+                if (!first) std::cout << ',';
+                first = false;
+                std::cout << "{\"body_tags\":[" << pair.bodyTags[0] << ',' << pair.bodyTags[1]
+                          << "],\"shared_faces\":" << pair.sharedFaces << ",\"shared_nodes\":" << pair.sharedNodes
+                          << ",\"opposite_faces\":" << pair.oppositeFaces << ",\"area\":";
+                if (std::isfinite(pair.area)) std::cout << pair.area;
+                else std::cout << "null";
+                std::cout << '}';
+            }
+            std::cout << ']';
+        }
+    }
     std::cout << ",\"mesh_hash\":" << paacs::mesh::meshHash(mesh) << "}\n";
     return audit.valid ? 0 : kAudit;
 }

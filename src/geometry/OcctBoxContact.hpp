@@ -6,8 +6,9 @@
 #pragma once
 // Private optional-adapter support for separate, coarse native box meshes.
 // This does not weld body nodes or approve a general bonded interface.
-#include "paacs/geometry/OcctModel.hpp"
+#include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/algo/MixedMeshQuality.hpp"
+#include "paacs/algo/StructuredBlock.hpp"
 #include "paacs/mesh/LinearVolumeAudit.hpp"
 #include <atomic>
 #include <memory>
@@ -38,6 +39,21 @@ struct OcctBoxContactOptions {
     std::uint64_t maximumWorkingBytes = 512ULL * 1024 * 1024;
     const std::atomic<bool>* cancellation = nullptr;
     OcctBoxCertificateSession* certificateSession = nullptr;
+    bool allowPartialFace = false;
+};
+// Exact intersection of the contacting rectangles. Both arrays follow the
+// body argument order. An overhang can leave part of each original face exposed.
+struct OcctBoxFootprint {
+    Vec3 lower{}, upper{};
+    int normalAxis = -1;
+    std::array<bool, 2> wholeFaces{true, true};
+    bool needsImprint() const noexcept { return !wholeFaces[0] || !wholeFaces[1]; }
+    std::array<int, 2> faceTags{-1, -1};
+    double area = 0;
+};
+struct OcctBoxGridSource {
+    Vec3 lower{}, upper{};
+    algo::StructuredBlockGeometry block;
 };
 struct OcctBoxFaceContactOutcome {
     bool admitted = false, sourceImmutabilityVerified = false;
@@ -45,10 +61,14 @@ struct OcctBoxFaceContactOutcome {
     int firstBodyTag = -1, secondBodyTag = -1;
     std::uint64_t workUsed = 0;
     double nativeSkinArea = 0, expectedFullFaceArea = 0;
+    OcctBoxFootprint footprint;
+    std::optional<NativeCadBoxInterface> measurements;
+    std::array<OcctBoxGridSource, 2> gridSources; // populated for a partial face join
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
 // corners and complete native expected-box Common volume. Material overlap,
-// partial faces and zero-area contacts are refused. Native operations use deep
+// edge and point contacts are refused. Partial rectangular contacts
+// require allowPartialFace. Native operations use deep
 // copies. The caller must still pair every contact triangle exactly, uniquely
 // and with opposite winding, and compare its summed area with nativeSkinArea.
 OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel&, int firstBodyTag,

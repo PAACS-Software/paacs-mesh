@@ -95,13 +95,13 @@ void writeEngineeringSteps(const std::filesystem::path &directory) {
     }
 }
 // A two-solid partial-contact fixture for interface qualification.
-void writeContactPad(const std::filesystem::path& path) {
+void writeContactPad(const std::filesystem::path& path, double x = 2., double y = 1.) {
     require(!std::filesystem::exists(path), "refusing to overwrite the contact fixture");
     TopoDS_Compound assembly;
     BRep_Builder builder;
     builder.MakeCompound(assembly);
     builder.Add(assembly,BRepPrimAPI_MakeBox(6.,4.,1.).Shape());
-    builder.Add(assembly,BRepPrimAPI_MakeBox(gp_Pnt(2.,1.,1.),2.,1.,1.).Shape());
+    builder.Add(assembly,BRepPrimAPI_MakeBox(gp_Pnt(x,y,1.),2.,1.,1.).Shape());
     STEPControl_Writer writer;
     require(writer.Transfer(assembly,STEPControl_AsIs)==IFSelect_RetDone &&
             writer.Write(path.string().c_str())==IFSelect_RetDone,"pad STEP write");
@@ -209,6 +209,20 @@ int main(int argc, char **argv) {
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
+        if (argc == 3 && std::string(argv[1]) == "--flush-pads") {
+            const std::filesystem::path directory(argv[2]);
+            std::filesystem::create_directories(directory);
+            writeContactPad(directory / "flush_edge_pad.step", 0., 1.);
+            writeContactPad(directory / "flush_corner_pad.step", 4., 3.);
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--overhang-pads") {
+            const std::filesystem::path output(argv[2]);
+            std::filesystem::create_directories(output);
+            writeContactPad(output / "overhang_edge_pad.step", 5., 1.);
+            writeContactPad(output / "overhang_corner_pad.step", 5., 3.5);
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--sizing-brackets") { writeSizingBrackets(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--engineering-elbows") {
             writeEngineeringElbows(argv[2]);

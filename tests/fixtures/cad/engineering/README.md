@@ -65,7 +65,23 @@ compares two local profiles with global coarse and fine meshes in each placement
 Run `paacs-occt-corpus --contact-pad PATH.step` to generate `contact_pad.step`.
 A 2 × 1 × 1 mm pad sits on the central portion of a 6 × 4 × 1 mm plate.
 The two solids have 26 mm³ of material and a 2 mm² mating patch.
-PAACS identifies the face contact and audits the parts independently.
-A conforming mapped request returns `unresolved_body_interface` because the
-plate face spans beyond the pad. This fixture is a reference for future
-partial-face imprinting and shared-node checks.
+At a 0.7 mm target the conforming mapped Hex8 mesh shares six interface
+quads and keeps the remaining 22 mm² of the plate face on the exterior.
+The partial-face regression measures the archived cells directly, then
+moves the pad STEP occurrence above and below the plate to test gaps and
+overlaps. Run `python -m unittest discover -s python/tests -p test_partial_face_hex.py`.
+
+`paacs-occt-corpus --flush-pads DIR` writes `flush_edge_pad.step` and
+`flush_corner_pad.step`. The first places the pad at x=0, y=1 mm on the
+plate. The second places its lower corner at x=4, y=3 mm, so its upper
+corner reaches both plate edges. The regressions reimport both STEP files
+and displaced copies with 0.01 mm and 0.00000001 mm gaps and overlaps.
+
+`paacs-occt-corpus --overhang-pads DIR` writes two original assemblies
+with the same plate and pad dimensions. Both pads start at x=5 mm on the
+plate's z=1 mm face and extend 1 mm past its x=6 mm edge.
+
+| STEP fixture | Pad y range (mm) | Contact (mm²) | Exposed plate top (mm²) | Exposed pad underside (mm²) |
+|---|---|---:|---:|---:|
+| `overhang_edge_pad.step` | 1 to 2 | 1 | 23 | 1 |
+| `overhang_corner_pad.step` | 3.5 to 4.5 | 0.5 | 23.5 | 1.5 |

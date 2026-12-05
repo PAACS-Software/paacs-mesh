@@ -121,7 +121,10 @@ void qualifyLinear(const Mesh& mesh, const VolumeQualificationLimits& limits, Vo
     topologyLimits.maximumTemporaryBytes = limits.maximumTemporaryBytes;
     topologyLimits.maximumFaceUses = limits.maximumIncidences;
     topologyLimits.cancellation = limits.cancellation;
-    const auto audit = auditLinearVolumeBoundary(mesh, topologyLimits);
+    topologyLimits.collectBodyInterfaces = limits.collectBodyInterfaces;
+    auto audit = auditLinearVolumeBoundary(mesh, topologyLimits);
+    result.bodyInterfacesMeasured = audit.bodyInterfacesMeasured;
+    result.bodyInterfaces = std::move(audit.bodyInterfaces);
     result.boundaryCompared = limits.requireBoundary || audit.boundaryCells > 0;
     result.boundaryCells = audit.boundaryCells;
     result.interiorFaces = audit.interiorFaces;
