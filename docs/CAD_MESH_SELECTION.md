@@ -118,9 +118,25 @@ addition to the whole-cell Jacobians. The default Hex27 geometry follows the
 linear Hex8 map.
 
 Two compatible axis-aligned blocks can use one mapped recipe with
-`assembly="conforming"`. Their quad grids must match across a full shared
-face. The common interface shares node IDs and retains both original body
-classifications on the volume cells.
+`assembly="conforming"`. A full-face join needs matching quad grids.
+For a rectangular pad strictly inside a larger planar face, automatic Hex8
+sizing splits the plate along the four pad edges and uses the same nodes
+on the shared patch. Both solids retain their original body tags, and
+the exposed portion of the plate retains its original face tag.
+
+```python
+part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
+mesh = part.mesh(.7, family="hex", method="mapped", assembly="conforming")
+interface = mesh.report["hex"]
+print(interface["interface_quads"], interface["interface_area"])  # 6, 2.0 mm²
+```
+
+`interface_face_tags` identifies both original CAD faces in body order.
+The shared quads are internal faces of the Hex8 cells. Only the exterior
+quads appear in the boundary mesh. A positive gap, overlapping material,
+or a pad that overhangs or meets the plate rim cannot use this join.
+Explicit divisions, nonuniform grading, and quadratic order on a contained
+patch return `unsupported_control`.
 
 ## Feature refinement
 
