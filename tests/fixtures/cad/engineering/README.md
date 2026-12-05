@@ -76,3 +76,12 @@ overlaps. Run `python -m unittest discover -s python/tests -p test_partial_face_
 plate. The second places its lower corner at x=4, y=3 mm, so its upper
 corner reaches both plate edges. The regressions reimport both STEP files
 and displaced copies with 0.01 mm and 0.00000001 mm gaps and overlaps.
+
+`paacs-occt-corpus --overhang-pads DIR` writes two original assemblies
+with the same plate and pad dimensions. Both pads start at x=5 mm on the
+plate's z=1 mm face and extend 1 mm past its x=6 mm edge.
+
+| STEP fixture | Pad y range (mm) | Contact (mm²) | Exposed plate top (mm²) | Exposed pad underside (mm²) |
+|---|---|---:|---:|---:|
+| `overhang_edge_pad.step` | 1 to 2 | 1 | 23 | 1 |
+| `overhang_corner_pad.step` | 3.5 to 4.5 | 0.5 | 23.5 | 1.5 |

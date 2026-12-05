@@ -216,6 +216,13 @@ int main(int argc, char **argv) {
             writeContactPad(directory / "flush_corner_pad.step", 4., 3.);
             return 0;
         }
+        if (argc == 3 && std::string(argv[1]) == "--overhang-pads") {
+            const std::filesystem::path output(argv[2]);
+            std::filesystem::create_directories(output);
+            writeContactPad(output / "overhang_edge_pad.step", 5., 1.);
+            writeContactPad(output / "overhang_corner_pad.step", 5., 3.5);
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--sizing-brackets") { writeSizingBrackets(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--engineering-elbows") {
             writeEngineeringElbows(argv[2]);
