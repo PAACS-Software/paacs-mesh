@@ -117,8 +117,11 @@ checks the actual mapped CAD boundary samples and integrated volume, in
 addition to the whole-cell Jacobians. The default Hex27 geometry follows the
 linear Hex8 map.
 
-Connected assemblies of compatible axis-aligned blocks can use one mapped recipe with
-`assembly="conforming"`. A full-face join needs matching quad grids.
+Connected assemblies of rectangular blocks with parallel corresponding edges
+can use one mapped recipe with `assembly="conforming"`. The assembly can
+have any rigid orientation in the STEP coordinate system. PAACS derives a
+shared frame from the CAD faces, lays out the grid in that frame, and writes
+nodes in the original STEP coordinates. A full-face join needs matching quad grids.
 For partial contact, automatic Hex8 sizing splits both faces along the
 boundary of their rectangular intersection. This supports pads inside the
 plate, flush with its rim, or overhanging an edge or corner. The two bodies
@@ -149,6 +152,9 @@ In this STEP file the two pad footprints measure 3 and 6 mm². The plate
 shares nodes with each pad. The pads share zero nodes with one another.
 In `three_body_stack.step` the plate-to-middle contact measures 12 mm² and
 the middle-to-top contact measures 3 mm². The top and plate share zero nodes.
+The companion fixtures `rotated_two_unequal_pads.step` and
+`rotated_three_body_stack.step` give the same contact areas and shared-node
+counts after a rigid rotation about an oblique axis.
 `interface_quads` and `interface_area` total all contacts, and
 `interface_corner_nodes` counts distinct shared Hex8 corner nodes.
 For a single contact, `interface_face_tags` identifies its two CAD faces.
@@ -157,13 +163,18 @@ These counts describe the linear grid before any whole-face Hex27 elevation.
 The shared quads are internal faces of the Hex8 cells. Only the exterior
 quads appear in the boundary mesh. A gap that disconnects a body, material
 overlap, or contact along only a line or point returns `unresolved_body_interface`. For
-two certified axis-aligned boxes, `hex.cad_interface` in the meshing report
+two certified boxes in the shared frame, `hex.cad_interface` in the meshing report
 identifies the bodies, geometric relation, shortest gap in mm and material
 overlap in mm³. These measurements are also available on
 `MeshingError.report["hex"]["cad_interface"]` when a join is refused.
+An independent rotation that breaks the shared axes returns
+`unresolved_body_interface`.
+The rotated-box check estimates coordinate uncertainty from the STEP face
+vertices. It refuses a join when the planes cannot be distinguished reliably
+or the estimated uncertainty exceeds 10⁻¹⁰ mm.
 Assemblies with any partial patch use automatic linear Hex8 sizing.
-Explicit divisions, nonuniform grading, and quadratic order on these
-assemblies return `unsupported_control`.
+Requesting explicit divisions, nonuniform grading, or quadratic order
+for a partial patch returns `unsupported_control`.
 
 For example, `overhang_corner_pad.step` places a 2 × 1 mm pad across two
 plate edges. Its contact rectangle measures 1 × 0.5 mm, leaving 1.5 mm² of
