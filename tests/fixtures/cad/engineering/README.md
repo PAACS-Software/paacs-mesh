@@ -65,7 +65,8 @@ compares two local profiles with global coarse and fine meshes in each placement
 Run `paacs-occt-corpus --contact-pad PATH.step` to generate `contact_pad.step`.
 A 2 × 1 × 1 mm pad sits on the central portion of a 6 × 4 × 1 mm plate.
 The two solids have 26 mm³ of material and a 2 mm² mating patch.
-PAACS identifies the face contact and audits the parts independently.
-A conforming mapped request returns `unresolved_body_interface` because the
-plate face spans beyond the pad. This fixture is a reference for future
-partial-face imprinting and shared-node checks.
+At a 0.7 mm target the conforming mapped Hex8 mesh shares six interface
+quads and keeps the remaining 22 mm² of the plate face on the exterior.
+The partial-face regression measures the archived cells directly, then
+moves the pad STEP occurrence above and below the plate to test gaps and
+overlaps. Run `python -m unittest discover -s python/tests -p test_partial_face_hex.py`.

@@ -856,7 +856,10 @@ struct MeshResult {
             hex["target_face"] = h.targetFaceTag;
             hex["divisions"] = py::cast(h.actualDivisions);
             hex["interface_quads"] = h.interfaceQuads;
-            if (h.interfaceQuads) hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+            if (h.interfaceQuads) {
+                hex["interface_face_tags"] = py::cast(h.interfaceFaceTags);
+                hex["interface_area"] = h.interfaceArea;
+            }
             hex["curved"] = h.curved;
             if (h.elevation) {
                 const auto& elevation = *h.elevation;
