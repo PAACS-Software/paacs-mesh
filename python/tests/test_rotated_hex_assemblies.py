@@ -138,8 +138,8 @@ class RotatedAssemblyTests(unittest.TestCase):
                     self.assertAlmostEqual(cad["overlap_mm3"], (right-left)*(top-bottom)*max(-offset, 0.),
                                            delta=1e-10)
 
-    def test_individually_turned_pad_is_refused(self):
-        # An extra in-plane turn keeps the pad on the plate but breaks the shared box axes.
+    def test_individually_turned_pad_in_three_body_assembly_is_refused(self):
+        # Only the two-body route handles an independent in-plane rotation.
         source = PAD.with_name("rotated_two_unequal_pads.step").read_text(encoding="ascii")
         normal = rotate((0., 0., 1.))
         for tag, old, v in ((25, "0.,0.,1.", (0., 0., 1.)), (26, "1.,0.,-0.", (1., 0., 0.))):

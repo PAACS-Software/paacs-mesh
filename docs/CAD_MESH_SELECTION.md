@@ -129,6 +129,15 @@ share nodes across the contact patch, including its perimeter. The exposed
 plate and the underside of the overhang each retain their original CAD
 face tag. Each solid retains its original body tag.
 
+A two-body assembly can also have a rectangular pad turned in the plane of
+the plate. Use the same automatic mapped Hex8 recipe. The mesher divides
+the two contact faces along both rectangular outlines and extrudes matching
+quads through each solid. Only the intersection and its perimeter share
+nodes. In `turned_supported_pad.step` the full 2 mm² underside is supported.
+In `turned_overhanging_pad.step` a plate edge clips off a triangle of
+1/6 mm², leaving a five-sided contact of 11/6 mm². The exposed triangle
+keeps the pad's underside face tag.
+
 ```python
 part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
 mesh = part.mesh(.7, family="hex", method="mapped", assembly="conforming")
@@ -167,8 +176,9 @@ two certified boxes in the shared frame, `hex.cad_interface` in the meshing repo
 identifies the bodies, geometric relation, shortest gap in mm and material
 overlap in mm³. These measurements are also available on
 `MeshingError.report["hex"]["cad_interface"]` when a join is refused.
-An independent rotation that breaks the shared axes returns
-`unresolved_body_interface`.
+Independent in-plane turns are supported for a single pad and plate with
+parallel mating faces. Assemblies of three or more blocks require parallel
+corresponding edges across all bodies.
 The rotated-box check estimates coordinate uncertainty from the STEP face
 vertices. It refuses a join when the planes cannot be distinguished reliably
 or the estimated uncertainty exceeds 10⁻¹⁰ mm.

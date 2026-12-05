@@ -109,3 +109,20 @@ regression compares the saved meshes after undoing this rotation. It checks
 the position of every node, each Hex8 cell and shared face, per-pair contact
 areas, and the minimum, mean, median and percentiles of element quality.
 Run `python -m unittest discover -s python/tests -p test_rotated_hex_assemblies.py`.
+
+## Independently rotated pad
+
+`paacs-occt-corpus --turned-pads DIR` writes a 6 × 4 × 1 mm plate and a
+2 × 1 × 1 mm pad with its long edge along (4/5, 3/5, 0). Both fixtures
+place the pad on the z=1 mm face with a base corner at y=1 mm.
+
+| STEP fixture | Base corner x (mm) | Contact (mm²) | Exposed plate top (mm²) | Exposed pad underside (mm²) |
+|---|---:|---:|---:|---:|
+| `turned_supported_pad.step` | 2 | 2 | 22 | 0 |
+| `turned_overhanging_pad.step` | 4.8 | 11/6 | 133/6 | 1/6 |
+
+In the second fixture a corner extends 0.4 mm beyond x=6 mm. The exposed
+triangle has perpendicular legs of 0.4/(4/5) and 0.4/(3/5) mm, leaving a
+five-sided contact. Run
+`python -m unittest discover -s python/tests -p test_turned_pad_hex.py`
+to check the saved mesh against these areas and verify which nodes are shared.

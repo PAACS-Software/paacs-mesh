@@ -34,6 +34,18 @@ def rectangle_area(xyz):
     return math.dist(xyz[0], xyz[1]) * math.dist(xyz[0], xyz[3])
 
 
+def hex_volume(points):
+    """Sum the signed volumes of six tetrahedra along the Hex8 0–6 diagonal."""
+    corners = [tuple(x - x0 for x, x0 in zip(p, points[0])) for p in points]
+    x, y, z = corners[6]
+    tetrahedra = []
+    for i, j in ((1, 2), (2, 3), (3, 7), (7, 4), (4, 5), (5, 1)):
+        ax, ay, az = corners[i]
+        bx, by, bz = corners[j]
+        tetrahedra.append((ay*bz - az*by)*x + (az*bx - ax*bz)*y + (ax*by - ay*bx)*z)
+    return math.fsum(tetrahedra) / 6
+
+
 def pad_footprint(x0, y0):
     # The plate is [0,6] x [0,4]. The pad measures 2 x 1 mm.
     return max(0., x0), min(6., x0 + 2.), max(0., y0), min(4., y0 + 1.)
@@ -55,7 +67,7 @@ class SavedHexMeshChecks(unittest.TestCase):
             self.assertEqual((cell.dimension, cell.kind), (3, 8))  # Hex8
             body_nodes[cell.tag].update(cell.nodes)
             points = [archive.points[n] for n in cell.nodes]
-            volume[cell.tag] += math.prod(max(c) - min(c) for c in zip(*points))
+            volume[cell.tag] += hex_volume(points)
             for face in HEX_FACES:
                 loop = tuple(cell.nodes[i] for i in face)
                 uses[tuple(sorted(loop))].append((cell.tag, loop))

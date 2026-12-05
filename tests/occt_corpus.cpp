@@ -112,6 +112,16 @@ void writeContactPad(const std::filesystem::path& path, double x = 2., double y 
     writePadAssembly(path, {BRepPrimAPI_MakeBox(6., 4., 1.).Shape(),
                             BRepPrimAPI_MakeBox(gp_Pnt(x, y, 1.), 2., 1., 1.).Shape()}, 26.);
 }
+void writeTurnedPadFixtures(const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    const auto plate = BRepPrimAPI_MakeBox(6., 4., 1.).Shape();
+    const auto write = [&](const char* name, double x) {
+        const gp_Ax2 padAxes(gp_Pnt(x, 1., 1.), gp_Dir(0., 0., 1.), gp_Dir(4., 3., 0.));
+        writePadAssembly(directory / name, {plate, BRepPrimAPI_MakeBox(padAxes, 2., 1., 1.).Shape()}, 26.);
+    };
+    write("turned_supported_pad.step", 2.);
+    write("turned_overhanging_pad.step", 4.8);
+}
 void writeMultiPadFixtures(const std::filesystem::path& directory, bool rotated) {
     std::filesystem::create_directories(directory);
     const auto plate = BRepPrimAPI_MakeBox(8., 5., 1.).Shape();
@@ -231,6 +241,7 @@ int main(int argc, char **argv) {
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
+        if (argc == 3 && std::string(argv[1]) == "--turned-pads") { writeTurnedPadFixtures(argv[2]); return 0; }
         if (argc == 3 && (std::string(argv[1]) == "--multi-pads" || std::string(argv[1]) == "--rotated-multi-pads")) {
             writeMultiPadFixtures(argv[2], std::string(argv[1]) == "--rotated-multi-pads");
             return 0;
