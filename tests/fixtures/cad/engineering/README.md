@@ -126,3 +126,23 @@ triangle has perpendicular legs of 0.4/(4/5) and 0.4/(3/5) mm, leaving a
 five-sided contact. Run
 `python -m unittest discover -s python/tests -p test_turned_pad_hex.py`
 to check the saved mesh against these areas and verify which nodes are shared.
+
+## Two independently rotated pads
+
+`paacs-occt-corpus --two-turned-pads PATH` writes `two_turned_pads.step`.
+The plate spans [0, 8] × [0, 5] mm. Each pad starts at z=1 mm and extends
+1 mm above the plate. Their opposite rotation angles are ±atan(3/4).
+
+| Pad footprint (mm) | Base corner (x, y) in mm | Long-edge direction | Contact (mm²) | Exposed underside (mm²) |
+|---|---|---|---:|---:|
+| 2 × 1.5 | (1, 2) | (4/5, −3/5) | 3 | 0 |
+| 2 × 1 | (6.8, 1) | (4/5, 3/5) | 11/6 | 1/6 |
+
+The pads occupy disjoint x ranges, [1, 3.5] and [6.2, 8.4] mm. The plate
+has 211/6 mm² of exposed top face. The turned-pad regression checks both
+contact areas, perimeter nodes, exterior face tags, and separation between
+the pads from the saved Hex8 connectivity. A second STEP placement rotates
+only the supported pad about its base corner to −atan(5/12), preserving both
+contact areas with different angle magnitudes. The regression also moves each
+pad in turn to test gaps and penetrations and moves the second pad sideways to
+test a collision between the pads.

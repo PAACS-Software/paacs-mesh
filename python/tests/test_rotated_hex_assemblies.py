@@ -138,8 +138,8 @@ class RotatedAssemblyTests(unittest.TestCase):
                     self.assertAlmostEqual(cad["overlap_mm3"], (right-left)*(top-bottom)*max(-offset, 0.),
                                            delta=1e-10)
 
-    def test_individually_turned_pad_in_three_body_assembly_is_refused(self):
-        # Only the two-body route handles an independent in-plane rotation.
+    def test_one_turned_pad_on_an_obliquely_placed_plate(self):
+        # Rotate one pad around the plate normal, leaving the other pad aligned.
         source = PAD.with_name("rotated_two_unequal_pads.step").read_text(encoding="ascii")
         normal = rotate((0., 0., 1.))
         for tag, old, v in ((25, "0.,0.,1.", (0., 0., 1.)), (26, "1.,0.,-0.", (1., 0., 0.))):
@@ -150,7 +150,24 @@ class RotatedAssemblyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "skew.step"
             path.write_text(source, encoding="ascii")
-            with self.assertRaises(pm.MeshingError) as refused:
-                pm.read_step(path).mesh(.7, **MAPPED)
-            self.assertEqual(refused.exception.report["reason"], "unresolved_body_interface")
-            self.assertEqual(refused.exception.report["hex"]["interfaces"], [])
+            part = pm.read_step(path)
+            by_volume = {round(b["volume"]): b["tag"] for b in part.inspect("bodies")["entities"]}
+            plate, aligned, turned = (by_volume[v] for v in (40, 3, 6))
+            expected = {frozenset((plate, aligned)): 3., frozenset((plate, turned)): 6.}
+            mesh = part.mesh(.7, **MAPPED)
+            self.assertGreater(mesh.report["quality"]["minimum"], 0)
+            self.assertEqual(mesh.report["quality"]["inverted_cells"], 0)
+            saved_path = Path(directory) / "mixed.paacsmesh"
+            mesh.write_archive(saved_path)
+            saved = pm.audit_archive(saved_path, require_boundary=True, interfaces=True)
+            self.assertTrue(saved["valid"])
+            for rows in (mesh.report["hex"]["interfaces"], saved["interfaces"]):
+                self.assertCountEqual([frozenset(row["body_tags"]) for row in rows], expected.keys())
+                for row in rows:
+                    self.assertAlmostEqual(row["area"], expected[frozenset(row["body_tags"])], delta=1e-9)
+            nodes = defaultdict(set)
+            for cell in read_archive(saved_path).cells:
+                if cell.dimension == 3:
+                    self.assertEqual(cell.kind, 8)
+                    nodes[cell.tag].update(cell.nodes)
+            self.assertTrue(nodes[aligned].isdisjoint(nodes[turned]))

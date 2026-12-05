@@ -122,6 +122,13 @@ void writeTurnedPadFixtures(const std::filesystem::path& directory) {
     write("turned_supported_pad.step", 2.);
     write("turned_overhanging_pad.step", 4.8);
 }
+void writeTwoTurnedPads(const std::filesystem::path& path) {
+    const gp_Ax2 supported(gp_Pnt(1., 2., 1.), gp_Dir(0., 0., 1.), gp_Dir(4., -3., 0.));
+    const gp_Ax2 overhang(gp_Pnt(6.8, 1., 1.), gp_Dir(0., 0., 1.), gp_Dir(4., 3., 0.));
+    writePadAssembly(path, {BRepPrimAPI_MakeBox(8., 5., 1.).Shape(),
+                            BRepPrimAPI_MakeBox(supported, 2., 1.5, 1.).Shape(),
+                            BRepPrimAPI_MakeBox(overhang, 2., 1., 1.).Shape()}, 45.);
+}
 void writeMultiPadFixtures(const std::filesystem::path& directory, bool rotated) {
     std::filesystem::create_directories(directory);
     const auto plate = BRepPrimAPI_MakeBox(8., 5., 1.).Shape();
@@ -242,6 +249,7 @@ int main(int argc, char **argv) {
     try {
         if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--turned-pads") { writeTurnedPadFixtures(argv[2]); return 0; }
+        if (argc == 3 && std::string(argv[1]) == "--two-turned-pads") { writeTwoTurnedPads(argv[2]); return 0; }
         if (argc == 3 && (std::string(argv[1]) == "--multi-pads" || std::string(argv[1]) == "--rotated-multi-pads")) {
             writeMultiPadFixtures(argv[2], std::string(argv[1]) == "--rotated-multi-pads");
             return 0;

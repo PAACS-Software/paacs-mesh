@@ -129,14 +129,24 @@ share nodes across the contact patch, including its perimeter. The exposed
 plate and the underside of the overhang each retain their original CAD
 face tag. Each solid retains its original body tag.
 
-A two-body assembly can also have a rectangular pad turned in the plane of
-the plate. Use the same automatic mapped Hex8 recipe. The mesher divides
-the two contact faces along both rectangular outlines and extrudes matching
-quads through each solid. Only the intersection and its perimeter share
-nodes. In `turned_supported_pad.step` the full 2 mm² underside is supported.
+One or two rectangular pads can turn independently in the plane of the same
+plate face. Use the same automatic mapped Hex8 recipe. The mesher divides
+the plate and pad faces along their outlines and extrudes matching quads
+through each solid. Each pad shares nodes with the plate across its own
+contact polygon and perimeter. In `turned_supported_pad.step` the full
+2 mm² underside is supported.
 In `turned_overhanging_pad.step` a plate edge clips off a triangle of
 1/6 mm², leaving a five-sided contact of 11/6 mm². The exposed triangle
 keeps the pad's underside face tag.
+
+In `two_turned_pads.step`, the two pads turn in opposite directions.
+The fully supported pad has 3 mm² of contact and the overhanging pad has
+11/6 mm². Their footprints are separated and their volume meshes have
+no common node IDs. Both interface rows reference the same plate face.
+At a 0.7 mm target size the two patches contain 16 and 20 quads. Cuts near
+the overhang can produce narrow cells. This example has a minimum cell
+quality of 0.0882. Set `minimum_quality` on the mesh request to enforce
+the quality your analysis requires.
 
 ```python
 part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")
@@ -176,9 +186,10 @@ two certified boxes in the shared frame, `hex.cad_interface` in the meshing repo
 identifies the bodies, geometric relation, shortest gap in mm and material
 overlap in mm³. These measurements are also available on
 `MeshingError.report["hex"]["cad_interface"]` when a join is refused.
-Independent in-plane turns are supported for a single pad and plate with
-parallel mating faces. Assemblies of three or more blocks require parallel
-corresponding edges across all bodies.
+The independent-turn recipe requires parallel mating faces. With two pads,
+both must touch the same plate face and have positive lateral separation.
+Other multi-block layouts, including stacks, require parallel corresponding
+edges across all bodies.
 The rotated-box check estimates coordinate uncertainty from the STEP face
 vertices. It refuses a join when the planes cannot be distinguished reliably
 or the estimated uncertainty exceeds 10⁻¹⁰ mm.
