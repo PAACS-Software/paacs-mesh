@@ -668,7 +668,14 @@ int runNativeCadCli(int argc,char** argv) {
                       << ",\"divisions\":[" << h.actualDivisions[0] << ',' << h.actualDivisions[1] << ','
                       << h.actualDivisions[2] << "],\"interface_quads\":" << h.interfaceQuads
                       << ",\"curved\":" << (h.curved ? "true" : "false");
-            if (h.interfaceQuads) std::cout << ",\"interface_area\":" << JsonFinite{h.interfaceArea};
+            if (h.boxInterface) {
+                const auto& pair = *h.boxInterface;
+                std::cout << ",\"cad_interface\":{\"body_tags\":[" << pair.bodyTags[0] << ',' << pair.bodyTags[1]
+                          << "],\"relation\":\"" << pair.relation << "\",\"gap_mm\":" << JsonFinite{pair.gap}
+                          << ",\"overlap_mm3\":" << JsonFinite{pair.overlapVolume} << '}';
+            }
+            if (h.interfaceQuads) std::cout << ",\"interface_area\":" << JsonFinite{h.interfaceArea}
+                                            << ",\"interface_corner_nodes\":" << h.interfaceCornerNodes;
             if (h.interfaceQuads)
                 std::cout << ",\"interface_face_tags\":[" << h.interfaceFaceTags[0] << ',' << h.interfaceFaceTags[1] << ']';
             if (h.elevation)

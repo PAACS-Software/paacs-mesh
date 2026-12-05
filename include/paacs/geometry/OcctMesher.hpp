@@ -81,6 +81,12 @@ struct CadHexControl {
     bool quadratic = false;
     bool curved = false;
 };
+// Measurements from the exact bounds of two independently certified STEP boxes.
+struct NativeCadBoxInterface {
+    std::array<int, 2> bodyTags{};
+    const char* relation = "unresolved";
+    double gap = 0, overlapVolume = 0; // millimetres and cubic millimetres
+};
 struct NativeCadHexReport {
     CadHexMethod method = CadHexMethod::Mapped;
     int sourceFaceTag = -1, targetFaceTag = -1;
@@ -91,6 +97,8 @@ struct NativeCadHexReport {
     std::array<int, 2> interfaceFaceTags{-1, -1};
     bool curved = false;
     std::optional<algo::Hex27Outcome> elevation;
+    std::optional<NativeCadBoxInterface> boxInterface;
+    std::uint64_t interfaceCornerNodes = 0;
 };
 struct NativeCadMeshOptions {
     algo::GeometryMeshingOptions geometry;

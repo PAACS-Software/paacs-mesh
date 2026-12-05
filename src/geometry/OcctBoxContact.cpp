@@ -251,6 +251,30 @@ OcctBoxGridSource gridSource(const OcctModel& model, const Box& box, Context& co
         block.boundaryClassifications[i] = {2, box.sideTags[sides[i]]};
     return source;
 }
+NativeCadBoxInterface measureBoxes(const Box& first, const Box& second) {
+    NativeCadBoxInterface result{{first.tag, second.tag}};
+    std::array<double, 3> distances{};
+    double volume = 1;
+    unsigned touchingAxes = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double span = std::min(coord(first.upper, axis), coord(second.upper, axis)) -
+                            std::max(coord(first.lower, axis), coord(second.lower, axis));
+        distances[axis] = std::max(0., -span);
+        volume *= std::max(0., span);
+        touchingAxes += span == 0;
+    }
+    result.gap = std::hypot(distances[0], distances[1], distances[2]);
+    result.overlapVolume = volume;
+    need(std::isfinite(result.gap) && std::isfinite(volume), Reason::GeometryError);
+    if (result.gap > 0) result.relation = "gap";
+    else if (touchingAxes == 0) {
+        need(volume > 0, Reason::GeometryError);
+        result.relation = "material_overlap";
+    } else if (touchingAxes == 1) result.relation = "face_contact";
+    else if (touchingAxes == 2) result.relation = "edge_contact";
+    else result.relation = "point_contact";
+    return result;
+}
 OcctBoxFootprint contactFootprint(const Box& first, const Box& second, bool allowContained) {
     OcctBoxFootprint patch;
     patch.lower = {std::max(first.lower.x, second.lower.x), std::max(first.lower.y, second.lower.y),
@@ -370,6 +394,9 @@ OcctBoxFaceContactOutcome admitOcctBoxFaceContact(const OcctModel& model, int fi
         auto* certificates = OcctBoxCertificateAccess::bind(model, before, options);
         const auto first = OcctBoxCertificateAccess::certifiedBox(certificates, model, firstBodyTag, context);
         const auto second = OcctBoxCertificateAccess::certifiedBox(certificates, model, secondBodyTag, context);
+        result.measurements = measureBoxes(first, second);
+        need(result.measurements->gap == 0, Reason::PartialFaceContact);
+        need(result.measurements->overlapVolume == 0, Reason::MaterialOverlap);
         const auto material = common(first.native, second.native, context);
         need(!has(material, TopAbs_SOLID), Reason::MaterialOverlap);
         result.footprint = contactFootprint(first, second, options.allowContainedFace);

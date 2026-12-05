@@ -554,6 +554,7 @@ void joinMappedHexInterface(mesh::Mesh& mesh, const std::vector<BodyRange>& rang
             auto& alias = partners[static_cast<std::size_t>(right[k])];
             need(ordered[k] == reference[j] && (alias == kInvalidIndex || alias == left[j]),
                  NativeCadMeshReason::UnresolvedBodyInterface);
+            if (alias == kInvalidIndex) ++report.interfaceCornerNodes;
             alias = left[j];
         }
         const auto a = mesh.node(right[0]);
@@ -2135,12 +2136,31 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
         std::optional<detail::OcctBoxFaceContactOutcome> mappedContact;
         std::optional<algo::Hex27AnnularMap> annularElevation;
         for(std::size_t i=0;i<solids.size();++i) for(std::size_t j=0;j<i;++j) {
-            work.tick(); Vec3 a,b,c,d;solids[i]->bbox(a,b);solids[j]->bbox(c,d);
+            work.tick();
+            const std::pair<int,int> pair{solids[j]->tag(),solids[i]->tag()};
+            if (mappedPair) {
+                auto options = boxContactOptions(o, work, cachedBoxCertificates);
+                options.allowContainedFace = true;
+                auto admission = detail::admitOcctBoxFaceContact(model, pair.first, pair.second, options);
+                work.tick(admission.workUsed);
+                checkBoxContactFailure(admission.reason);
+                if (admission.sourceImmutabilityVerified)
+                    out.hex->boxInterface = admission.measurements;
+                need(admission.admitted && admission.sourceImmutabilityVerified, NativeCadMeshReason::UnresolvedBodyInterface);
+                if (admission.footprint.hostBodyTag >= 0) {
+                    const auto& h = *o.hex;
+                    need(!h.quadratic && h.divisions == std::array<std::uint32_t,3>{} &&
+                         h.endToStartRatios == std::array<double,3>{1,1,1}, NativeCadMeshReason::UnsupportedControl);
+                }
+                mappedContact = std::move(admission);
+                continue;
+            }
+            Vec3 a,b,c,d;solids[i]->bbox(a,b);solids[j]->bbox(c,d);
             if(a.x>d.x||c.x>b.x||a.y>d.y||c.y>b.y||a.z>d.z||c.z>b.z)continue;
             BRepExtrema_DistShapeShape distance(detail::OcctModelAccess::solid(model,solids[i]->tag()),detail::OcctModelAccess::solid(model,solids[j]->tag()));
             need(distance.IsDone(),NativeCadMeshReason::UnresolvedBodyInterface);
             if(distance.Value()>1e-7)continue;
-            need(mappedPair||o.separateLowerDimensionalContacts||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
+            need(o.separateLowerDimensionalContacts||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
             // A contact policy is explicit: preserve distinct nodes/boundaries.
             // OCCT's non-destructive common must contain no material or faces.
             BRepAlgoAPI_Common common;NCollection_List<TopoDS_Shape> arguments,tools;
@@ -2157,23 +2177,12 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             BRepAlgoAPI_Common skinCommon;NCollection_List<TopoDS_Shape> skinsA,skinsB;skinsA.Append(af);skinsB.Append(bf);
             skinCommon.SetArguments(skinsA);skinCommon.SetTools(skinsB);skinCommon.SetNonDestructive(true);skinCommon.Build();work.tick();
             need(skinCommon.IsDone(),NativeCadMeshReason::UnresolvedBodyInterface);
-            const std::pair<int,int> pair{solids[j]->tag(),solids[i]->tag()};
             if(TopExp_Explorer(common.Shape(),TopAbs_FACE).More()||TopExp_Explorer(skinCommon.Shape(),TopAbs_FACE).More()){
-                need(mappedPair||o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
+                need(o.separateMatchedBoxFaceContacts,NativeCadMeshReason::UnresolvedBodyInterface);
                 auto contactOptions = boxContactOptions(o,work,cachedBoxCertificates);
-                contactOptions.allowContainedFace = mappedPair;
                 const auto admission = detail::admitOcctBoxFaceContact(model, pair.first, pair.second, contactOptions);
                 work.tick(admission.workUsed);checkBoxContactFailure(admission.reason);
                 need(admission.admitted&&admission.sourceImmutabilityVerified,NativeCadMeshReason::UnresolvedBodyInterface);
-                if (mappedPair) {
-                    if (admission.footprint.hostBodyTag >= 0) {
-                        const auto& h = *o.hex;
-                        need(!h.quadratic && h.divisions == std::array<std::uint32_t,3>{} &&
-                             h.endToStartRatios == std::array<double,3>{1,1,1}, NativeCadMeshReason::UnsupportedControl);
-                    }
-                    mappedContact = admission;
-                    continue;
-                }
                 boxFaceContacts.emplace(pair,admission.nativeSkinArea);
                 boxContactBodies.insert(pair.first);boxContactBodies.insert(pair.second);
             }else need(o.separateLowerDimensionalContacts,NativeCadMeshReason::UnresolvedBodyInterface);

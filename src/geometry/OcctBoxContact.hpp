@@ -6,7 +6,7 @@
 #pragma once
 // Private optional-adapter support for separate, coarse native box meshes.
 // This does not weld body nodes or approve a general bonded interface.
-#include "paacs/geometry/OcctModel.hpp"
+#include "paacs/geometry/OcctMesher.hpp"
 #include "paacs/algo/MixedMeshQuality.hpp"
 #include "paacs/algo/StructuredBlock.hpp"
 #include "paacs/mesh/LinearVolumeAudit.hpp"
@@ -60,6 +60,7 @@ struct OcctBoxFaceContactOutcome {
     std::uint64_t workUsed = 0;
     double nativeSkinArea = 0, expectedFullFaceArea = 0;
     OcctBoxFootprint footprint;
+    std::optional<NativeCadBoxInterface> measurements;
     std::array<OcctBoxGridSource, 2> gridSources; // populated for a contained face
 };
 // Certifies both actual native solids as axis-aligned boxes with exact bbox
