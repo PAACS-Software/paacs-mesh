@@ -108,6 +108,10 @@ struct Recognition {
     bool analytic = false;
 };
 
+bool hollowElbow(const algo::PrimitiveShape& shape) {
+    return shape.kind == algo::PrimitiveKind::Elbow && shape.innerRadius > 0;
+}
+
 void validateHexRequest(const NativeCadMeshOptions& options) {
     const auto& h = *options.hex;
     need(h.method == CadHexMethod::Mapped || h.method == CadHexMethod::Swept,
@@ -147,7 +151,8 @@ std::vector<double> configureAnnularHex(const Recognition& recognized,
     const NativeCadMeshOptions& options, algo::PrimitiveMeshingOptions& primitive,
     NativeCadHexReport& report) {
     const auto& control = *options.hex;
-    need(recognized.analytic && recognized.shape.kind == algo::PrimitiveKind::Tube &&
+    const bool bend = hollowElbow(recognized.shape);
+    need(recognized.analytic && (recognized.shape.kind == algo::PrimitiveKind::Tube || bend) &&
          recognized.faces.contains(2) && recognized.faces.contains(3),
          NativeCadMeshReason::UnsupportedBody);
     const int first = recognized.faces.at(2), last = recognized.faces.at(3);
@@ -163,8 +168,16 @@ std::vector<double> configureAnnularHex(const Recognition& recognized,
         control.divisions[0], control.divisions[1],
         {Mode::EndToStartCellWidthRatio, control.endToStartRatios[0], control.maximumAdjacentRatio}};
     primitive.maximumAxialGrowth = control.maximumAdjacentRatio;
+    // With no bend division count the primitive uses the outer bend radius
+    // to meet both angular chord and volume requirements automatically.
+    if (bend && !control.divisions[2]) {
+        need(control.endToStartRatios[2] == 1, NativeCadMeshReason::UnsupportedControl);
+        return {};
+    }
+    const double length = bend ? recognized.shape.majorRadius * recognized.shape.sweepAngle :
+                                 recognized.shape.height;
     const double count = control.divisions[2] ? static_cast<double>(control.divisions[2]) :
-        std::ceil(recognized.shape.height / primitive.targetSize);
+        std::ceil(length / primitive.targetSize);
     need(count >= 1 && count <= 1'000'000, NativeCadMeshReason::BudgetExceeded);
     const auto cells = static_cast<std::uint32_t>(count);
     need(static_cast<std::uint64_t>(cells) + 1 <= primitive.maximumNodes &&
@@ -180,7 +193,7 @@ std::vector<double> configureAnnularHex(const Recognition& recognized,
         std::reverse(positions.boundaries.begin(), positions.boundaries.end());
         for (double& value : positions.boundaries) value = 1 - value;
     }
-    for (double& value : positions.boundaries) value *= recognized.shape.height;
+    for (double& value : positions.boundaries) value *= length;
     return std::move(positions.boundaries);
 }
 
@@ -234,7 +247,8 @@ double curvedHexBoundaryError(const OcctModel& model, const mesh::Mesh& value,
     return error;
 }
 
-Recognition recognize(const OcctModel& m,const View& v,double relativeTolerance,Work* budget=nullptr) {
+Recognition recognize(const OcctModel& m,const View& v,const NativeCadMeshOptions& options,Work* budget=nullptr) {
+    const double relativeTolerance = options.geometry.relativeRecognitionTolerance;
     if(budget)budget->tick(v.fs.size()+v.es.size()+v.vs.size()+1);
     Recognition r;
     std::vector<const GFace*> curved, planes;
@@ -243,10 +257,28 @@ Recognition recognize(const OcctModel& m,const View& v,double relativeTolerance,
     need(curved.size()<=2,NativeCadMeshReason::UnsupportedBody);
     const auto* d=m.surfaceDescriptor(curved.front()->tag());
     need(d&&finite(d->origin)&&finite(d->axis)&&finite(d->xDirection),NativeCadMeshReason::UnsupportedBody);
+    if (curved.size() == 2 && d->kind == SurfaceKind::Torus) {
+        const auto* other = m.surfaceDescriptor(curved.back()->tag());
+        need(options.elements == algo::PrimitiveElements::HexDominant && planes.size() == 2 &&
+             other && other->kind == SurfaceKind::Torus, NativeCadMeshReason::UnsupportedBody);
+        if (other->radius > d->radius) {
+            std::swap(curved.front(), curved.back());
+            std::swap(d, other);
+        }
+        // Different angular parameter origins (and opposite axes) can describe
+        // the same centerline. Build the sweep in the outer wall's frame.
+        const double tolerance = d->majorRadius * relativeTolerance;
+        need(other->radius > 0 && other->radius < d->radius && d->radius < d->majorRadius &&
+             (other->origin-d->origin).norm() <= tolerance &&
+             std::abs(other->majorRadius-d->majorRadius) <= tolerance &&
+             other->axis.cross(d->axis).norm() <= relativeTolerance, NativeCadMeshReason::UnsupportedBody);
+        r.shape.innerRadius = other->radius;
+        r.faces[4] = curved.back()->tag();
+    }
     r.shape.origin=d->origin; r.shape.axis=d->axis; r.shape.xDirection=d->xDirection;
     r.shape.radius=d->radius; r.faces[1]=curved.front()->tag();
     if(d->kind==SurfaceKind::Torus) {
-        need(curved.size()==1&&(planes.empty()||planes.size()==2),NativeCadMeshReason::UnsupportedBody);
+        need(planes.empty()||planes.size()==2,NativeCadMeshReason::UnsupportedBody);
         r.shape.kind=algo::PrimitiveKind::Torus; r.shape.majorRadius=d->majorRadius;
         if(!planes.empty()) {
             const double begin=d->parameterLower.u, angle=d->parameterUpper.u-begin;
@@ -262,20 +294,21 @@ Recognition recognize(const OcctModel& m,const View& v,double relativeTolerance,
             // endpoint locations. The subsequent BRep common proves the trims.
             for(auto f:planes) {
                 const auto* cap=m.surfaceDescriptor(f->tag());need(cap!=nullptr,NativeCadMeshReason::UnsupportedBody);
+                if (r.shape.innerRadius > 0)
+                    need(m.boundaryUses(f->tag()).size() == 2, NativeCadMeshReason::UnsupportedBody);
                 const Vec3 startCenter=d->origin+r.shape.xDirection*d->majorRadius;
                 const Vec3 endCenter=d->origin+endRadial*d->majorRadius;
                 const double tolerance=std::max(m.tolerance(2,f->tag()),d->majorRadius*relativeTolerance);
+                // At 180 degrees both supporting planes coincide. The centroid
+                // of the trimmed disk or annulus identifies its physical end.
+                GProp_GProps properties;
+                BRepGProp::SurfaceProperties(detail::OcctModelAccess::face(m,f->tag()),properties);
+                const auto center = vec(properties.CentreOfMass());
                 const bool start=std::abs(cap->axis.dot(startTangent))>1-relativeTolerance&&
-                    std::abs((startCenter-cap->origin).dot(cap->axis))<=tolerance;
+                    (center-startCenter).norm()<=tolerance;
                 const bool end=std::abs(cap->axis.dot(endTangent))>1-relativeTolerance&&
-                    std::abs((endCenter-cap->origin).dot(cap->axis))<=tolerance;
-                // At 180 degrees both planes coincide, so distinguish their
-                // trimmed cap centers rather than making a plane-only guess.
-                const Vec3 center=vec(BRepAdaptor_Surface(detail::OcctModelAccess::face(m,f->tag())).Value(
-                    (cap->parameterLower.u+cap->parameterUpper.u)*.5,
-                    (cap->parameterLower.v+cap->parameterUpper.v)*.5));
-                const int role=start&&end?((center-startCenter).norm()<(center-endCenter).norm()?2:3):start?2:end?3:0;
-                need(role!=0&&r.faces.emplace(role,f->tag()).second,NativeCadMeshReason::UnsupportedBody);
+                    (center-endCenter).norm()<=tolerance;
+                need(start!=end&&r.faces.emplace(start?2:3,f->tag()).second,NativeCadMeshReason::UnsupportedBody);
             }
         }
     } else {
@@ -317,10 +350,18 @@ Recognition recognize(const OcctModel& m,const View& v,double relativeTolerance,
         }
     }
     TopoDS_Shape expected;
-    if(r.shape.kind==algo::PrimitiveKind::Torus||r.shape.kind==algo::PrimitiveKind::Elbow)
+    if(r.shape.kind==algo::PrimitiveKind::Torus||r.shape.kind==algo::PrimitiveKind::Elbow) {
         expected=r.shape.kind==algo::PrimitiveKind::Torus?
             BRepPrimAPI_MakeTorus(axes(r.shape),r.shape.majorRadius,r.shape.radius).Shape():
             BRepPrimAPI_MakeTorus(axes(r.shape),r.shape.majorRadius,r.shape.radius,r.shape.sweepAngle).Shape();
+        if (hollowElbow(r.shape)) {
+            const auto bore = BRepPrimAPI_MakeTorus(axes(r.shape), r.shape.majorRadius,
+                                                    r.shape.innerRadius, r.shape.sweepAngle).Shape();
+            BRepAlgoAPI_Cut wall(expected, bore);
+            need(wall.IsDone(), NativeCadMeshReason::RecognitionFailed);
+            expected = wall.Shape();
+        }
+    }
     else if(r.shape.kind==algo::PrimitiveKind::Cone||r.shape.kind==algo::PrimitiveKind::Frustum)
         expected=BRepPrimAPI_MakeCone(axes(r.shape),r.shape.radius,
             r.shape.kind==algo::PrimitiveKind::Cone?0:r.shape.endRadius,r.shape.height).Shape();
@@ -373,7 +414,7 @@ bool structuredCapability(const OcctModel& model,const NativeCadMeshOptions& o,
         work.tick(entities);
         const bool planar=std::all_of(view.fs.begin(),view.fs.end(),[](const auto* face){return face->kind()==SurfaceKind::Plane;});
         if(!planar){
-            const auto recognized=recognize(model,view,o.geometry.relativeRecognitionTolerance,&work);
+            const auto recognized=recognize(model,view,o,&work);
             if(recognized.analytic){
                 receipt.candidate=algo::primitiveKindName(recognized.shape.kind);
                 receipt.wholeBodyVerified=true;receipt.reason="verified_whole_body_primitive";
@@ -1851,7 +1892,7 @@ NativeCadMeshReason recognizeWholeBodyPrimitive(const OcctModel& model, int body
         const auto entities = view.fs.size() + view.es.size() + view.vs.size();
         need(entities <= options.geometry.maximumAnalysisWork &&
             entities <= options.maximumPrimitiveWorkingBytes / 128, NativeCadMeshReason::BudgetExceeded);
-        auto result = recognize(model, view, options.geometry.relativeRecognitionTolerance, &work);
+        auto result = recognize(model, view, options, &work);
         need(result.analytic, NativeCadMeshReason::UnsupportedBody);
         destination = {result.shape, std::move(result.faces), work.count};
         return NativeCadMeshReason::None;
@@ -2501,7 +2542,7 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             PhaseTimer recognizing(out.preparationSeconds);View view(model,solid);
             need(view.fs.size()+view.es.size()+view.vs.size()<=o.geometry.maximumAnalysisWork,NativeCadMeshReason::BudgetExceeded);
             Recognition r;NativeCadMeshReason recognitionReason=NativeCadMeshReason::None;
-            if(!spatialSizing) try{r=recognize(model,view,o.geometry.relativeRecognitionTolerance,
+            if(!spatialSizing) try{r=recognize(model,view,o,
                 o.construction.resourcePolicy==CadResourcePolicy::Normal?&work:nullptr);}catch(const Stop& stopped){
                 if(!o.useNativeSurfaceFallback||(stopped.reason!=NativeCadMeshReason::UnsupportedBody&&stopped.reason!=NativeCadMeshReason::RecognitionFailed))throw;
                 recognitionReason=stopped.reason;
@@ -2509,8 +2550,9 @@ NativeCadMeshOutcome meshNativeCad(const OcctModel& model,const NativeCadMeshOpt
             if (o.hex) {
                 need(recognitionReason == NativeCadMeshReason::None &&
                      (o.hex->method == CadHexMethod::Mapped ? !r.analytic :
-                      (!r.analytic || r.shape.kind == algo::PrimitiveKind::Tube)),
+                      (!r.analytic || r.shape.kind == algo::PrimitiveKind::Tube || hollowElbow(r.shape))),
                      NativeCadMeshReason::UnsupportedBody);
+                need(!hollowElbow(r.shape) || !o.hex->quadratic, NativeCadMeshReason::UnsupportedControl);
             }
             mesh::Mesh body;bool nativeSurface=false,originalFacetCentersCertified=false;
             recognizing.finish();

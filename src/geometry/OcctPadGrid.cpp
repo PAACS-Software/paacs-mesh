@@ -271,6 +271,106 @@ void refine(std::vector<Point>& points, std::vector<Quad>& quads, double roundof
     quads.swap(finer);
 }
 
+// Rank a straight Hex8 column by its worst sub-tetrahedron mean ratio, using
+// the same 0-2 cap diagonal as analyzeMixedMeshQuality. For either triangle
+// of the cap, all three tetrahedra have volume twiceArea * dz / 6. Only
+// their sums of squared edge lengths differ. A monotone power of the ratio
+// suffices here. The emitted mesh still goes through the native quality audit.
+double columnScore(std::array<Vec2,4> p, double dz) {
+    const auto square = [](Vec2 v) { return v.u*v.u + v.v*v.v; };
+    std::array<Vec2,4> edges;
+    for (unsigned i = 0; i < 4; ++i) edges[i] = p[(i+1)%4] - p[i];
+    for (unsigned i = 0; i < 4; ++i)
+        if (!(cross(edges[i],edges[(i+1)%4]) > 0)) return 0;
+    const Vec2 diagonal = p[2]-p[0];
+    const double ac = square(diagonal), h = dz*dz;
+    const auto triangle = [&](Vec2 ab, Vec2 bc) {
+        const double u = square(ab), v = square(bc);
+        const double worst = 2*(u+v+ac) + std::max(3*h-std::min(u,v),4*h-ac);
+        return (std::abs(cross(ab,bc))/worst) * (dz/std::sqrt(worst));
+    };
+    return std::min(triangle(edges[0],edges[1]),triangle(edges[2],edges[3]));
+}
+
+// Relax the shared cap mesh, before any body is extruded. An extended cut
+// outside its owner's rectangle is free to move. A true CAD-side node may
+// move only between its two neighbours on that side; corners and boundary
+// intersections retain their coordinates. Synchronous updates avoid position
+// differences between the two copies of a contact patch or input order bias.
+void smoothSheet(std::span<const OcctPadRectangle> bodies, const std::vector<Quad>& quads,
+                 double roundoff, std::vector<Point>& points, Budget& budget) {
+    struct Stencil { Vec2 sum{}; unsigned sides = 0, weight = 0; };
+    const auto n = points.size(), q = quads.size();
+    const std::uint64_t memory = points.capacity()*sizeof(Point) + quads.capacity()*sizeof(Quad) +
+                                 n*(sizeof(Stencil)+sizeof(Vec2));
+    const std::uint64_t passWork = 3*n + 12*q;
+    // Smoothing is optional. Keep the bulk of a bounded work request for
+    // extrusion and the caller's interface and volume checks.
+    const auto passes = std::min<std::uint64_t>(48,(budget.remaining-budget.used)/4/passWork);
+    if (passes == 0 || memory > budget.options.maximumPrimitiveWorkingBytes) return;
+
+    std::array<unsigned,8> ownerSides{};
+    std::array<double,3> dz{};
+    for (unsigned owner = 0; owner < bodies.size(); ++owner) {
+        const double thickness = bodies[owner].z[1]-bodies[owner].z[0];
+        dz[owner] = thickness / divisions(thickness,budget.options.geometry.targetSize,roundoff);
+        for (unsigned mask = 0; mask < ownerSides.size(); ++mask)
+            if (mask & (1U<<owner)) ownerSides[mask] |= 15U << (4*owner);
+    }
+    std::vector<Stencil> stencil(n);
+    std::vector<Vec2> current(n);
+    budget.tick(n + 4*q);
+    for (std::size_t i = 0; i < n; ++i) current[i] = points[i].uv;
+    for (const auto& quad : quads)
+        for (Id v : quad.nodes) stencil[v].sides |= points[v].sides & ownerSides[quad.owners];
+    auto score = [&]() {
+        double minimum = std::numeric_limits<double>::infinity();
+        for (const auto& quad : quads) {
+            const auto& ids = quad.nodes;
+            const std::array<Vec2,4> p{current[ids[0]],current[ids[1]],current[ids[2]],current[ids[3]]};
+            for (unsigned owner = 0; owner < bodies.size(); ++owner)
+                if (quad.owners & (1U<<owner)) {
+                    const double quality = columnScore(p,dz[owner]);
+                    if (!(quality > 0) || !std::isfinite(quality)) return 0.;
+                    minimum = std::min(minimum,quality);
+                }
+        }
+        return minimum;
+    };
+    budget.tick(3*q);
+    double best = score();
+    if (best == 0) return;
+    for (std::uint64_t pass = 0; pass < passes; ++pass) {
+        budget.tick(passWork);
+        for (const auto& quad : quads) {
+            for (unsigned i = 0; i < 4; ++i) {
+                const Id v = quad.nodes[i];
+                auto& s = stencil[v];
+                if (s.sides && !std::has_single_bit(s.sides)) continue;
+                for (unsigned step : {1U,3U}) {
+                    const Id neighbour = quad.nodes[(i+step)%4];
+                    if (!s.sides || (s.sides & points[neighbour].sides & ownerSides[quad.owners])) {
+                        s.sum = s.sum + (current[neighbour]-current[v]);
+                        ++s.weight;
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            auto& s = stencil[i];
+            if (s.weight) current[i] = current[i] + s.sum*(.8/s.weight);
+            s.sum = {};
+            s.weight = 0;
+        }
+        const double quality = score();
+        if (quality == 0) break;
+        if (quality > best*(1+1e-12)) {
+            best = quality;
+            for (std::size_t i = 0; i < n; ++i) points[i].uv = current[i];
+        }
+    }
+}
+
 // Index by body membership, e.g. mask 0b101 is the first and third body.
 using Areas = std::array<double, 8>;
 Areas contactAreas(std::span<const OcctPadRectangle> bodies, std::span<const OcctBoxFaceContactOutcome> contacts) {
@@ -337,6 +437,7 @@ std::vector<Quad> quadrangulate(std::span<const OcctPadRectangle> bodies, const 
         require(agrees(covered[owner],cross(p[1]-p[0],p[3]-p[0])), invalid);
     }
     refine(points,quads,roundoff,budget);
+    smoothSheet(bodies,quads,roundoff,points,budget);
     return quads;
 }
 

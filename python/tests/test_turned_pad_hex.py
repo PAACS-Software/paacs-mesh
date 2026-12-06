@@ -108,6 +108,10 @@ class TurnedPadHexTests(SavedHexMeshChecks):
                 path = Path(directory) / "two-pads.paacsmesh"
                 mesh.write_archive(path)
                 self.check_overlaps(part, mesh, path, 40., specs)
+                if size == .7:
+                    # The original straight subdivision gave 0.0882 for
+                    # opposite angles and 0.0448 for the unequal angles.
+                    self.assertGreater(mesh.report["quality"]["minimum"], .14)
 
     def check_overlaps(self, part, mesh, path, plate_area, pad_specs):
         # The three solids are one millimetre thick, so their distinct volumes

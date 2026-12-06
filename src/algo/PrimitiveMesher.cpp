@@ -265,20 +265,22 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                 (o.circularStrategy != PrimitiveCircularStrategy::Uniform ||
                  (circular && !hollow && o.elements != PrimitiveElements::HexDominant)),
             PrimitiveReason::InvalidRequest);
-        require(!o.annularHex || (s.kind == PrimitiveKind::Tube &&
+        const bool annularBend = s.kind == PrimitiveKind::Elbow && hollow && o.annularHex.has_value();
+        require(!o.annularHex || ((s.kind == PrimitiveKind::Tube || annularBend) &&
                 o.elements == PrimitiveElements::HexDominant && !o.sizeProfile &&
                 (o.annularHex->circumferentialSegments == 0 ||
                  (o.annularHex->circumferentialSegments >= 8 &&
                   o.annularHex->circumferentialSegments <= 1'000'000)) &&
                 o.annularHex->radialLayers <= 1'000'000), PrimitiveReason::InvalidRequest);
+        const double sweepLength = annularBend ? angle * s.majorRadius : s.height;
         if (o.sizeProfile || !o.axialPositions.empty()) {
-            require((s.kind == PrimitiveKind::Cylinder || s.kind == PrimitiveKind::Tube) &&
+            require((s.kind == PrimitiveKind::Cylinder || s.kind == PrimitiveKind::Tube || annularBend) &&
                         (!o.sizeProfile || o.axialPositions.empty()),
                     PrimitiveReason::InvalidRequest);
             if (o.sizeProfile)
                 return primitive_detail::profiled(s, o, destination);
             require(o.axialPositions.size() >= 2 && o.axialPositions.size() <= 1'000'001 &&
-                        o.axialPositions.front() == 0 && o.axialPositions.back() == s.height &&
+                        o.axialPositions.front() == 0 && o.axialPositions.back() == sweepLength &&
                         std::isfinite(o.maximumAxialGrowth) && o.maximumAxialGrowth >= 1,
                     PrimitiveReason::InvalidRequest);
             double previous = 0;
@@ -343,15 +345,14 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                 count(std::max(pi * rmax / (2 * o.targetSize), pi / (2 * minorAngle)), 2);
             out.circumferentialSegments = 4 * out.segmentsPerQuarter;
         }
-        out.sweepLayers =
+        out.sweepLayers = !o.axialPositions.empty() ? static_cast<std::uint32_t>(o.axialPositions.size() - 1) :
             circular
                 ? count(
                       std::max(angle * (s.majorRadius + s.radius) / o.targetSize,
                                angle / std::min(maxAngle(s.majorRadius + s.radius, tolerance * .5),
                                                 volumeAngle)),
                       closed ? 8 : 1)
-            : !o.axialPositions.empty() ? static_cast<std::uint32_t>(o.axialPositions.size() - 1)
-                                        : count(std::hypot(s.height, r1 - s.radius) / o.targetSize);
+            : count(std::hypot(s.height, r1 - s.radius) / o.targetSize);
         const std::uint64_t n = out.segmentsPerQuarter, m = out.radialLayers, l = out.sweepLayers,
                             p = out.circumferentialSegments;
         const auto sectionNodes = add(hollow ? p : mul(n + 1, n + 1), mul(p, m));
@@ -397,9 +398,14 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                 PrimitiveReason::WorkingBudget);
         const double minorStep = o.annularHex ? 2 * pi / static_cast<double>(p) : pi / (2 * n);
         out.chordErrorBound = 2 * rmax * std::pow(std::sin(minorStep / 4), 2);
-        if (circular)
+        if (circular) {
+            // Grading changes the largest bend angle and hence the worst
+            // sagitta. The outermost generator has radius R + r.
+            const double bendStep = o.axialPositions.empty() ? angle / l :
+                                    out.maximumAxialSpacing / s.majorRadius;
             out.chordErrorBound +=
-                2 * (s.majorRadius + s.radius) * std::pow(std::sin(angle / (4 * l)), 2);
+                2 * (s.majorRadius + s.radius) * std::pow(std::sin(bendStep / 4), 2);
+        }
         const double coordinateScale =
             std::max({std::abs(s.origin.x), std::abs(s.origin.y), std::abs(s.origin.z), rmax,
                       circular ? s.majorRadius : s.height});
@@ -423,9 +429,11 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                                       hollow ? s.innerRadius / s.radius : 0, radial.boundaries);
             std::vector<Vec2> trig(planes);
             if (circular)
-                for (std::uint64_t k = 0; k < planes; ++k)
-                    trig[k] = {std::cos(angle * double(k) / double(l)),
-                               std::sin(angle * double(k) / double(l))};
+                for (std::uint64_t k = 0; k < planes; ++k) {
+                    const double theta = o.axialPositions.empty() ? angle * double(k) / double(l) :
+                                         angle * (o.axialPositions[k] / sweepLength);
+                    trig[k] = {std::cos(theta), std::sin(theta)};
+                }
             mesh::detail::CertifiedMeshStorage storage(out.nodes, cells, conn);
             core::parallelChunksWithThreads(
                 0, out.nodes, chunkSize, o.threads,
@@ -438,7 +446,7 @@ PrimitiveMeshingResult meshPrimitive(const PrimitiveShape &s, const PrimitiveMes
                         }
                         const auto k = ordinal / sectionNodes, j = ordinal % sectionNodes;
                         const double t = o.axialPositions.empty() ? double(k) / double(l)
-                                                                  : o.axialPositions[k] / s.height,
+                                                                  : o.axialPositions[k] / sweepLength,
                                      radius = s.radius * (1 - t) + r1 * t;
                         const auto uv = a.points[j];
                         Vec3 point;

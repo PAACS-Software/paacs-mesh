@@ -46,7 +46,7 @@ ELBOW_CASES = (
 
 
 
-def check_import(path, volume, kinds, relative_tolerance=1e-8):
+def check_import(path, volume, kinds, relative_tolerance=1e-8, expected_faces=None):
     model = KM.Model()
     part = model.CreateModelPart("Engineering")
     KM.ModelPartIO(str(path.with_suffix("")), KM.IO.READ | KM.IO.SKIP_TIMER).ReadModelPart(part)
@@ -65,13 +65,17 @@ def check_import(path, volume, kinds, relative_tolerance=1e-8):
     surfaces = {c.Id for c in part.Conditions if c.GetGeometry().LocalSpaceDimension() == 2}
     assert surfaces and {c.Id for c in body.Conditions} == surfaces
     classified = set()
+    face_count = 0
     for face in part.SubModelParts:
         if face.Name.startswith("CAD_FACE_"):
+            face_count += 1
             ids = {c.Id for c in face.Conditions}
             assert ids and classified.isdisjoint(ids), face.Name
             assert {n.Id for n in face.Nodes} == {n.Id for c in face.Conditions for n in c.GetGeometry()}
             classified.update(ids)
     assert classified == surfaces
+    if expected_faces is not None:
+        assert face_count == expected_faces, (face_count, expected_faces)
     return cells
 
 
@@ -114,6 +118,16 @@ def main():
             cells = check_import(path, volume, kinds)
             print(f"{name} {dict(cells)}: {volume} mm^3", flush=True)
         check_pad_contact(args.cli.resolve(), fixtures / "contact_pad.step", Path(directory) / "pad.mdpa")
+        for fixture, radius, bore, angle in (
+                (fixtures.parents[1] / "curved-reference/elbow_hollow.step", 2., .9, math.pi/2),
+                (fixtures / "hollow_return_elbow.step", 3., .6, math.pi)):
+            path = Path(directory) / (fixture.stem + ".mdpa")
+            subprocess.run([str(args.cli.resolve()), str(fixture), ".35", str(path), "--native-cad",
+                            "--family", "hex", "--output-format", "mdpa"], check=True, timeout=90,
+                           stdout=subprocess.DEVNULL)
+            volume = math.pi * (1 - bore**2) * radius * angle
+            cells = check_import(path, volume, {"Hexahedra3D8"}, .01, expected_faces=4)
+            print(f"{fixture.stem} {dict(cells)}, four classified faces", flush=True)
         bracket = Path(directory) / "feature_bracket.mdpa"
         subprocess.run([str(args.cli.resolve()), str(fixtures / "rotated_sizing_bracket.step"), ".9",
                         str(bracket), "--native-cad", "--resource-policy", "normal",
