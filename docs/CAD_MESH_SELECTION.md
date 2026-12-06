@@ -8,7 +8,7 @@ selection. Sizes, layer heights and CAD tolerances are in millimetres.
 | Volume, Tet, order 1 | Audited Tet4 with tagged Tri3 boundary |
 | Volume, Tet, order 2 | Tet10 with a tagged Tri6 boundary on a supported single solid. Straight geometry interpolates edge midpoints. Curved geometry projects eligible shared midsides onto their owning CAD edge or trimmed face and certifies the resulting cells. |
 | Volume, mixed, wall layers | Prism6 on selected walls and a conforming Tet4 core on verified circular CAD sweeps and supported planar ducts and rectangular elbows. The layer schedule applies inward from each selected wall. |
-| Volume, Hex, mapped or swept | All Hex8 on supported blocks, straight annular sweeps and verified planar translations. Order 2 elevates the verified layout to Hex27 with Quad9 boundary faces. |
+| Volume, Hex, mapped or swept | All Hex8 on supported blocks, straight annular sweeps, hollow circular elbows and verified planar translations. Blocks, straight annuli and planar sweeps also support Hex27 with Quad9 boundary faces. |
 | Volume, Hex, auto | A supported native linear route that produces all Hex8 |
 | Volume, mixed, hex-dominant | Supported native hex-dominant routes that contain Hex8 and allow other linear volume cells |
 | Surface, Tri | An independently prepared, CAD-checked, tagged Tri3 shell |
@@ -117,6 +117,29 @@ checks the actual mapped CAD boundary samples and integrated volume, in
 addition to the whole-cell Jacobians. The default Hex27 geometry follows the
 linear Hex8 map.
 
+A single hollow circular elbow can also use a swept Hex8 mesh. PAACS
+recognizes two toroidal walls with the same centerline circle and two planar
+annular ends. The wall mesh retains all four original STEP face tags. For a
+180° bend the end faces lie in the same plane. Their distinct trimmed-face
+centroids identify the two ports.
+
+```python
+elbow = pm.read_step("tests/fixtures/cad/engineering/hollow_return_elbow.step")
+mesh = elbow.mesh(.35, family="hex", method="swept",
+                  divisions=(2, 96, 128), grading=(1.2, 1, 1.3))
+print(mesh.report["hex"]["source_face"], mesh.report["hex"]["target_face"])
+```
+
+The three counts run through the wall thickness, around the tube cross
+section and along the bend. The circumferential spacing is uniform.
+Supply a bend division count when grading along the bend. Selecting the
+opposite source cap reverses the bend grading. Omit divisions and grading
+for automatic sizing against the chord and volume tolerances. The same
+geometry also accepts `family="hex", method="auto"`. Explicit counts must
+still meet these tolerances. The 90° and 180° STEP fixtures exercise the
+single-bend linear route. Elbows joined to straight leads, branched pipes,
+eccentric bores, and quadratic bends are outside its scope.
+
 Connected assemblies of rectangular blocks with parallel corresponding edges
 can use one mapped recipe with `assembly="conforming"`. The assembly can
 have any rigid orientation in the STEP coordinate system. PAACS derives a
@@ -143,10 +166,14 @@ In `two_turned_pads.step`, the two pads turn in opposite directions.
 The fully supported pad has 3 mm² of contact and the overhanging pad has
 11/6 mm². Their footprints are separated and their volume meshes have
 no common node IDs. Both interface rows reference the same plate face.
-At a 0.7 mm target size the two patches contain 16 and 20 quads. Cuts near
-the overhang can produce narrow cells. This example has a minimum cell
-quality of 0.0882. Set `minimum_quality` on the mesh request to enforce
-the quality your analysis requires.
+At a 0.7 mm target size the two patches contain 16 and 20 quads. The
+mesher improves the common quadrilateral grid before extrusion. It fixes
+corners and contact intersections, slides edge nodes along their original
+CAD sides, and retains the best convex grid measured across all bodies.
+The minimum Hex8 quality is 0.1557 on this fixture and 0.1583 with the
+supported pad turned to −22.62°. Both meshes preserve the contact areas
+and have zero cells below 0.10. These are fixture measurements. Use
+`minimum_quality` to enforce a quality floor on other assemblies.
 
 ```python
 part = pm.read_step("tests/fixtures/cad/engineering/contact_pad.step")

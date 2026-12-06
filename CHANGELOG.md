@@ -1,9 +1,11 @@
 # Changelog
 
-## 1.2.6 (local candidate)
+## 1.2.6
 
 - Hold a local Tet4 target within a band around a trimmed STEP face, then grow to the global size by a ratio or over a specified distance. Save and replay the same profiles in a mesh recipe.
 - Reserve a minimum core thickness on supported wall-layer meshes. Fitting removes whole layers and reports the remaining clearance.
+- Generate conforming Hex8 meshes for rectangular STEP assemblies, including flush, corner and overhanging contacts, multi-body stacks, and two independently rotated pads on one plate. Report the area, shared faces and shared nodes of each contact. Preserve the original body and exposed face tags.
+- Generate all-Hex8 meshes for hollow circular STEP elbows with 90° and 180° bends. Preserve the original bore, outer wall, and both annular end faces.
 
 ## 1.2.5 (local candidate)
 

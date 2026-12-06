@@ -4,11 +4,15 @@ PAACS Mesh imports STEP geometry, builds audited meshes and exports
 tagged VTK, MSH, MDPA, VOL, or native mesh archives. The Python package calls the C++ engine in
 process and bundles its CAD runtime.
 
-The 1.2.6 candidate refines selected CAD faces with a growth ratio or a fixed
-transition distance in millimetres. Both reach the global size. Fitted prism
-layers can reserve a specified thickness for the tetrahedral core.
+Version 1.2.6 meshes rectangular STEP assemblies with conforming Hex8 cells
+and reports the area and shared nodes for each contact. Hollow circular
+90° and 180° elbows support Hex8 with separate bore, outer-wall and end-face
+tags. Selected CAD faces can be refined with a growth ratio or a fixed
+transition distance in millimetres. Both reach the global size.
 
-The 1.2.5 candidate extends Prism6 wall layers over the tangent face seams of a constant-section rectangular elbow. Select all three connected patches on either side, or both sides.
+Fitted prism layers can reserve clearance for the tetrahedral core. On a
+constant-section rectangular elbow, select the three tangent face patches
+on either side, or both sides, to carry layers across those seams.
 
 Version 1.2.2 adds explicit STEP mesh choices including Tet10, Prism6 wall
 layers with a Tet4 core, mapped and swept Hex8, and Hex27.
@@ -30,14 +34,12 @@ and the native regression jobs in
 The [compatibility guide](https://github.com/PAACS-Software/paacs-mesh/blob/main/docs/PYTHON_COMPATIBILITY.md)
 records that evidence and the required release checks. Official releases are
 built and qualified from their own immutable tagged source before publication.
-The 1.2.6 candidate requires fresh qualification from its own source. The matching
-GitHub release carries the publication receipts. Historical PR or earlier
-release results do not substitute for the versioned release checks.
+The matching GitHub release carries the publication receipts.
 
 Install the pinned release:
 
 ```sh
-python -m pip install paacs-mesh==1.2.3
+python -m pip install paacs-mesh==1.2.6
 ```
 
 Published 1.2.0 and release-candidate files and tags remain immutable. The earlier
