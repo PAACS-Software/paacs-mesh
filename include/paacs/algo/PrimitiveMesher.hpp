@@ -81,7 +81,7 @@ struct PrimitiveMeshingOptions {
     const sizing::CappedSizeProfile *sizeProfile = nullptr;
     sizing::ProfileDistributionLimits profileLimits{};
     // Optional reusable preplanned distribution. Mutually exclusive with
-    // sizeProfile; must span exactly 0 ... height with positive widths.
+    // sizeProfile; spans 0 ... height, or centerline arc length for annularHex elbows.
     // Caller-owned storage; targetSize controls the transverse section.
     std::span<const double> axialPositions{};
     double maximumAxialGrowth = 1.3;
@@ -92,7 +92,7 @@ struct PrimitiveMeshingOptions {
     std::uint64_t maximumProfileSectionNodes = 2048, maximumProfileSlabWork = 20'000'000;
     // Disable to compare the bounded slab builder against uncached generation.
     bool reuseProfileSlabs = true;
-    // Exact section divisions and grading for a linear Hex8 tube sweep.
+    // Exact section divisions and grading for a linear Hex8 tube or hollow elbow.
     std::optional<PrimitiveAnnularHexControl> annularHex;
 };
 enum class PrimitiveReason : std::uint8_t {

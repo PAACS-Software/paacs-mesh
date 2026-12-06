@@ -15,6 +15,7 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -176,6 +177,39 @@ void writeSizingBrackets(const std::filesystem::path& directory) {
         require(imported.imported() && std::abs(imported.cadVolume-expected)<1e-8,"bracket STEP volume");
     }
 }
+void writeElbowSteps(const std::filesystem::path& directory, const std::vector<Fixture>& cases) {
+    std::filesystem::create_directories(directory);
+    for (const auto& part : cases) {
+        const auto file = directory / (part.name + ".step");
+        require(!std::filesystem::exists(file), "refusing to overwrite a STEP fixture");
+        STEPControl_Writer writer;
+        require(writer.Transfer(part.shape, STEPControl_AsIs) == IFSelect_RetDone &&
+                    writer.Write(file.string().c_str()) == IFSelect_RetDone, "elbow STEP export");
+        const auto imported = geo::importOcctCad(file);
+        require(imported.imported() && imported.model->solids().size() == 1 &&
+                    std::abs(imported.cadVolume - part.volume) < 1e-8, "elbow STEP volume");
+    }
+}
+
+void writeHollowReturnElbows(const std::filesystem::path& directory) {
+    constexpr double pi = std::numbers::pi, major = 3., outer = 1., bore = .6;
+    const gp_Ax2 standard(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0));
+    const gp_Ax2 oblique(gp_Pnt(4, -3, 8), gp_Dir(48, -36, 25), gp_Dir(3, 4, 0));
+    auto bend = [&](const gp_Ax2& frame, double boreMajor) {
+        const auto blank = BRepPrimAPI_MakeTorus(frame, major, outer, pi).Shape();
+        const auto voidShape = BRepPrimAPI_MakeTorus(frame, boreMajor, bore, pi).Shape();
+        BRepAlgoAPI_Cut wall(blank, voidShape);
+        require(wall.IsDone(), "hollow return bend cut");
+        return wall.Shape();
+    };
+    auto volume = [&](double boreMajor) { return pi*pi*(major*outer*outer - boreMajor*bore*bore); };
+    writeElbowSteps(directory, {
+        {"hollow_return_elbow", bend(standard, major), volume(major)},
+        {"oblique_hollow_return_elbow", bend(oblique, major), volume(major)},
+        {"eccentric_hollow_return_elbow", bend(standard, 3.2), volume(3.2)},
+    });
+}
+
 // Extruded fluid passage with a rectangular cross section and two tangent
 // straight leads. Keep the original CAD seams at both ends of the bend.
 void writeEngineeringElbows(const std::filesystem::path &directory) {
@@ -212,7 +246,6 @@ void writeEngineeringElbows(const std::filesystem::path &directory) {
     };
     gp_Trsf turn;
     turn.SetRotation(gp_Ax1(gp_Pnt(1, 2, -1), gp_Dir(1, -2, 3)), .72);
-    std::filesystem::create_directories(directory);
     constexpr double quarter = std::numbers::pi / 2;
     const auto reference = makeElbow(quarter, 0);
     auto volume = [&](double angle) { return width * height * (2 * lead + radius * angle); };
@@ -224,19 +257,7 @@ void writeEngineeringElbows(const std::filesystem::path &directory) {
         {"eighth_turn_elbow", makeElbow(quarter / 2, 0), volume(quarter / 2)},
         {"return_elbow", makeElbow(2 * quarter, 0), volume(2 * quarter)},
     };
-    for (const auto &part : cases) {
-        const auto file = directory / (part.name + ".step");
-        require(!std::filesystem::exists(file), "refusing to overwrite a STEP fixture");
-        STEPControl_Writer writer;
-        const auto &shape = part.shape;
-        require(writer.Transfer(shape, STEPControl_AsIs) == IFSelect_RetDone &&
-                    writer.Write(file.string().c_str()) == IFSelect_RetDone,
-                "elbow STEP export");
-        const auto imported = geo::importOcctCad(file);
-        require(imported.imported() && imported.model->solids().size() == 1 &&
-                    std::abs(imported.model->volume(1) - part.volume) < 1e-8,
-                "elbow STEP volume");
-    }
+    writeElbowSteps(directory, cases);
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -250,6 +271,9 @@ int main(int argc, char **argv) {
         if (argc == 3 && std::string(argv[1]) == "--contact-pad") { writeContactPad(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--turned-pads") { writeTurnedPadFixtures(argv[2]); return 0; }
         if (argc == 3 && std::string(argv[1]) == "--two-turned-pads") { writeTwoTurnedPads(argv[2]); return 0; }
+        if (argc == 3 && std::string(argv[1]) == "--hollow-return-elbows") {
+            writeHollowReturnElbows(argv[2]); return 0;
+        }
         if (argc == 3 && (std::string(argv[1]) == "--multi-pads" || std::string(argv[1]) == "--rotated-multi-pads")) {
             writeMultiPadFixtures(argv[2], std::string(argv[1]) == "--rotated-multi-pads");
             return 0;

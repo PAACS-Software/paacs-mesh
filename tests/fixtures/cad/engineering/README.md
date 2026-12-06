@@ -146,3 +146,23 @@ only the supported pad about its base corner to −atan(5/12), preserving both
 contact areas with different angle magnitudes. The regression also moves each
 pad in turn to test gaps and penetrations and moves the second pad sideways to
 test a collision between the pads.
+
+## Hollow circular elbows
+
+`paacs-occt-corpus --hollow-return-elbows DIR` writes three circular
+180° pipe walls. The reference has a 3 mm centerline radius and a
+0.6 mm bore inside a 1 mm outer radius. Its two annular caps lie in
+the same plane at centers (3, 0, 0) and (−3, 0, 0) mm. Each cap has
+area 0.64π mm² and the wall has volume 1.92π² mm³.
+
+| File | Geometry |
+|---|---|
+| `hollow_return_elbow.step` | Reference pipe wall in the positive-y half-plane |
+| `oblique_hollow_return_elbow.step` | Same bend about the axis through (4, −3, 8) in direction (48, −36, 25), starting along the radial direction (3, 4, 0) |
+| `eccentric_hollow_return_elbow.step` | Bore follows a 3.2 mm centerline radius, giving a variable wall thickness and an unsupported sweep |
+
+The existing `curved-reference/elbow_hollow.step` supplies the 90° case,
+with 2 mm centerline radius and 0.9 and 1 mm cross-section radii. Run
+`python -m unittest discover -s python/tests -p test_hollow_elbow_hex.py`
+to check Hex8 wall volumes, the open bore, four original CAD boundary
+tags, cap areas and exported mesh readback.
