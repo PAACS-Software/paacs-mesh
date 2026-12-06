@@ -52,7 +52,7 @@ class ApiUsabilityTests(unittest.TestCase):
             dimension="volume", family="auto", method="auto", order=1,
             geometry="auto", source_face=None, target_face=None,
             divisions=None, grading=None, wall_faces=None, first_layer_height=None,
-            layer_count=None, layer_growth=None, fit_layers_to_gap=False)
+            layer_count=None, layer_growth=None, fit_layers_to_gap=False, minimum_core_thickness=None)
         self.assertEqual(set(signature.parameters), {"self", "size", *expected})
         for name, default in expected.items():
             self.assertEqual(signature.parameters[name].default, default)

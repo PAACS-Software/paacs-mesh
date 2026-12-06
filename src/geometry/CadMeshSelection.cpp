@@ -121,7 +121,7 @@ NativeCadMeshOutcome meshCadSelection(const OcctModel& model, const NativeCadMes
             return outcome;
         }
         if (choice.method != CadMeshMethod::WallLayers &&
-            (!layerControl.wallFaceTags.empty() || layerControl.fitLayersToGap)) {
+            (!layerControl.wallFaceTags.empty() || layerControl.fitLayersToGap || layerControl.minimumCoreThickness != 0)) {
             unsupported("wall_controls_require_wall_layers_method");
             return outcome;
         }

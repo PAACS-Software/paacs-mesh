@@ -5,6 +5,7 @@
 #pragma once
 
 #include "paacs/mesh/Mesh.hpp"
+#include "paacs/mesh/LinearVolumeAudit.hpp"
 #include <atomic>
 #include <cstdint>
 
@@ -21,6 +22,7 @@ struct VolumeQualificationLimits {
     std::uint64_t maximumJacobianChecks = 5'000'000;
     bool requireBoundary = false;
     const std::atomic<bool>* cancellation = nullptr;
+    bool collectBodyInterfaces = false;
 };
 
 struct VolumeQualification {
@@ -41,6 +43,8 @@ struct VolumeQualification {
     std::uint64_t uncertifiedTet4 = 0, uncertifiedTet10 = 0, uncertifiedHex27 = 0;
     Index firstFailingCell = kInvalidIndex;
     double minimumShapeQuality = 0;
+    bool bodyInterfacesMeasured = false;
+    std::vector<BodyInterfaceSummary> bodyInterfaces;
 };
 
 // Recheck the artifact's local topology and positive element maps from its

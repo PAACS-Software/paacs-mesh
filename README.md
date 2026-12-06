@@ -9,7 +9,7 @@ Applications can link the core library directly through `PAACS::mesh`. It uses
 the C++ standard library and platform threads. The STEP adapter, CLI tools and
 debug UI bridge are optional.
 
-**Release line** · [1.2.3](RELEASE_NOTES.md) ·
+**Release line** · [1.2.6](RELEASE_NOTES.md) ·
 [Publication gates](docs/PYPI_RELEASE.md) · [Roadmap](docs/ROADMAP.md)
 
 Version 1.2.1 adds an optional [staged Python pipeline](docs/PIPELINE.md) for
@@ -24,6 +24,15 @@ Prism6/Tet4, mapped and swept Hex8, and Hex27 on eligible layouts.
 
 Version 1.2.3 adds Kratos MDPA, a supported Netgen VOL subset, named MSH
 groups, and [STEP exchange bundles](docs/MESH_EXCHANGE.md).
+
+Version 1.2.6 adds conforming Hex8 contact meshes for rectangular plate and
+pad assemblies, and swept Hex8 for hollow circular elbows. It includes native
+MDPA and VOL readback, Tet4 for rectilinear pockets and junctions, and
+Hex8/Hex27 for polygonal straight sweeps. Fitted Prism6/Tet4 layers support
+planar ducts and rectangular elbows with tangent straight leads. Selected-face
+sizing supports growth-rate and fixed-distance transitions, and fitted prism
+layers accept a minimum core thickness.
+[Engineering STEP examples](tests/fixtures/cad/engineering/README.md)
 
 ## Build a first mesh
 
@@ -44,7 +53,7 @@ Set `PAACS_BUILD_CLI=OFF` and `PAACS_BUILD_TESTS=OFF` for a library-only build.
 An application can then use the installed package:
 
 ```cmake
-find_package(PAACSMesh 1.2.3 EXACT CONFIG REQUIRED)
+find_package(PAACSMesh 1.2.6 EXACT CONFIG REQUIRED)
 target_link_libraries(my_target PRIVATE PAACS::mesh)
 ```
 
@@ -85,7 +94,7 @@ box.
 ## Python
 
 The [Python STEP interface](docs/PYTHON.md) imports STEP, generates audited
-meshes and exports tagged VTK, MSH, MDPA, VOL, or native archives. Version **1.2.3**
+meshes and exports tagged VTK, MSH, MDPA, VOL, or native archives. Version 1.2.6
 targets regular, 64-bit CPython 3.12–3.15 on Windows x64/ARM64, Linux x64/ARM64
 with glibc 2.28 or newer, and macOS ARM64 with a minimum of macOS 15. The same
 macOS wheels must pass installation on macOS 15, 26 and 27. CAD libraries are
@@ -95,8 +104,7 @@ The expanded implementation passed its
 [20-wheel and 28-consumer qualification](docs/PYTHON_COMPATIBILITY.md#qualification-evidence).
 Official releases pass the [publication gates](docs/PYPI_RELEASE.md) from their
 own immutable tagged source. The matching GitHub release carries its publication
-receipts. When 1.2.3 is available on PyPI, install it with
-`python -m pip install paacs-mesh==1.2.3`.
+receipts. Install the pinned release with `python -m pip install paacs-mesh==1.2.6`.
 Published release-candidate files and tags remain immutable. The earlier
 `1.2.0rc2` release supports CPython 3.12 on Windows x64, Linux x64 and macOS ARM64 only.
 

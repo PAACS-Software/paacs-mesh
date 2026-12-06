@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
+#include <set>
 #include <string_view>
 #include <stdexcept>
 
@@ -345,6 +346,23 @@ int runNativeCadCli(int argc,char** argv) {
             <<",\"advancing_interior_front_policy\":\""<<(!options.useAdvancingInteriorFront.has_value()?"auto":*options.useAdvancingInteriorFront?"enabled":"disabled")<<"\""
             <<",\"requested_initial_topology_quality\":";
         if(options.initialTopologyQuality)std::cout<<(*options.initialTopologyQuality?"true":"false");else std::cout<<"null";
+        if (!options.faceSizes.empty()) {
+            std::cout << ",\"face_sizes\":[";
+            bool first = true;
+            for (const auto& face : options.faceSizes) {
+                if (!first) std::cout << ',';
+                first = false;
+                std::cout << "{\"tag\":" << face.faceTag << ",\"size\":" << JsonFinite{face.size}
+                          << ",\"effective_size\":" << JsonFinite{std::max(options.minimumSize, face.size)}
+                          << ",\"fine_band\":" << JsonFinite{face.fineBand};
+                if (face.transitionDistance > 0)
+                    std::cout << ",\"transition_distance\":" << JsonFinite{face.transitionDistance};
+                else
+                    std::cout << ",\"growth\":" << JsonFinite{face.growth};
+                std::cout << '}';
+            }
+            std::cout << ']';
+        }
         std::cout
             <<",\"requested_native_source_fallback\":"<<(options.allowNativeSourceFallback?"true":"false")
             <<",\"requested_boundary_first\":"<<(options.recoverBoundaryBeforeInteriorSites?"true":"false")
@@ -619,8 +637,14 @@ int runNativeCadCli(int argc,char** argv) {
             const auto& layerReport = *selectionReport.layers;
             std::cout << ",\"wall_layers\":{\"reason\":\"" << geo::occtPrismLayerReasonName(layerReport.reason)
                       << "\",\"requested_layers\":" << layerReport.requestedLayers
-                      << ",\"layers_reduced\":" << (layerReport.layersReduced ? "true" : "false")
-                      << ",\"interface_triangles\":" << layerReport.interfaceTriangles
+                      << ",\"layers_reduced\":" << (layerReport.layersReduced ? "true" : "false");
+            std::cout << ",\"requested_core_thickness\":" << JsonFinite{layerReport.requestedCoreThickness};
+            if (layerReport.published)
+                std::cout << ",\"achieved_core_thickness\":" << JsonFinite{layerReport.achievedCoreThickness};
+            if (layerReport.minimumColumnGap > 0)
+                std::cout << ",\"gap_faces\":[" << layerReport.gapFaces[0] << ',' << layerReport.gapFaces[1]
+                          << "],\"minimum_column_gap\":" << layerReport.minimumColumnGap;
+            std::cout << ",\"interface_triangles\":" << layerReport.interfaceTriangles
                       << ",\"exterior_embedded\":" << (layerReport.exteriorEmbedded ? "true" : "false")
                       << ",\"minimum_prism_jacobian_bound\":" << JsonFinite{layerReport.minimumPrismJacobianBound}
                       << ",\"patches\":[";
@@ -644,8 +668,26 @@ int runNativeCadCli(int argc,char** argv) {
                       << ",\"divisions\":[" << h.actualDivisions[0] << ',' << h.actualDivisions[1] << ','
                       << h.actualDivisions[2] << "],\"interface_quads\":" << h.interfaceQuads
                       << ",\"curved\":" << (h.curved ? "true" : "false");
-            if (h.interfaceQuads)
+            if (h.boxInterface) {
+                const auto& pair = *h.boxInterface;
+                std::cout << ",\"cad_interface\":{\"body_tags\":[" << pair.bodyTags[0] << ',' << pair.bodyTags[1]
+                          << "],\"relation\":\"" << pair.relation << "\",\"gap_mm\":" << JsonFinite{pair.gap}
+                          << ",\"overlap_mm3\":" << JsonFinite{pair.overlapVolume} << '}';
+            }
+            if (h.interfaceQuads) std::cout << ",\"interface_area\":" << JsonFinite{h.interfaceArea}
+                                            << ",\"interface_corner_nodes\":" << h.interfaceCornerNodes;
+            if (h.interfaces.size() == 1)
                 std::cout << ",\"interface_face_tags\":[" << h.interfaceFaceTags[0] << ',' << h.interfaceFaceTags[1] << ']';
+            std::cout << ",\"interfaces\":[";
+            for (std::size_t i = 0; i < h.interfaces.size(); ++i) {
+                const auto& contact = h.interfaces[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"body_tags\":[" << contact.bodyTags[0] << ',' << contact.bodyTags[1]
+                          << "],\"face_tags\":[" << contact.faceTags[0] << ',' << contact.faceTags[1]
+                          << "],\"shared_quads\":" << contact.sharedQuads
+                          << ",\"shared_nodes\":" << contact.sharedNodes << ",\"area\":" << JsonFinite{contact.area} << '}';
+            }
+            std::cout << ']';
             if (h.elevation)
                 std::cout << ",\"quadratic_reason\":\"" << algo::hex27ReasonName(h.elevation->reason)
                           << "\",\"certified_cells\":" << h.elevation->certifiedCells
@@ -668,12 +710,14 @@ int runNativeCadCli(int argc,char** argv) {
                   << "  --order 1|2 --geometry auto|straight|curved\n"
                   << "  --source-face TAG --target-face TAG --divisions U V W --grading U V W\n"
                   << "  --wall-face TAG --first-layer-height H --layer-count N --layer-growth R\n"
-                  << "  --fit-layers-to-gap\n"
+                  << "  --face-size-growth tag size fine_band ratio | --face-size-distance tag size fine_band distance\n"
+                  << "  --fit-layers-to-gap [--minimum-core-thickness mm]\n"
                   << "  --output-format archive|vtk|msh|mdpa|vol --report-json\n";
         return 0;
     }
     try {
         if(argc<4)throw std::invalid_argument("usage: paacs-cad-mesh input.step size output.paacsmesh --native-cad [--face-size tag size] [--native-sizing] [--size-box x0 y0 z0 x1 y1 z1 size] [--min-size h] [--growth g] [--report-json] [--trace-native-stages] [--independent-parts] [--local-partition-recovery] [--adaptive-tet-recovery] [--live-material-recovery] [--curvature-points-per-turn 0..64] [--trimmed-ray-witnesses] [--local-delaunay-refinement] [--advancing-interior-front|--no-advancing-interior-front] [--initial-topology-quality|--no-initial-topology-quality] [--native-source-fallback|--no-native-source-fallback] [--boundary-first|--no-boundary-first] [--improve-tet-quality] [--improve-surface-spacing] [--regular-surface-front] [--no-improve-regular-quality] [--recovery-mode standard|advanced] [--recovery-seed N] [--recovery-retries 0..4] [--recovery-steiner-candidates 0..64] [--resource-policy normal|bounded] [--max-work N] [--max-working-bytes N] [--construction-effort legacy|auto|thorough] [--max-surface-points N] [--max-surface-chord-points N] [--max-interior-candidates N] [--max-interior-sites N]");
+        std::set<int> explicitFaceProfiles;
         options.geometry.targetSize=number<double>(argv[2]);
         for(int i=4;i<argc;++i) {
             const std::string_view a(argv[i]);
@@ -775,6 +819,17 @@ int runNativeCadCli(int argc,char** argv) {
             else if(a=="--warning-quality"&&i+1<argc)options.geometry.warningElementQuality=number<double>(argv[++i]);
             else if(a=="--min-size"&&i+1<argc)options.minimumSize=number<double>(argv[++i]);
             else if(a=="--face-size"&&i+2<argc) { const int tag=number<int>(argv[++i]); const double size=number<double>(argv[++i]); options.faceSizes.push_back({tag,size,growth}); }
+            else if ((a=="--face-size-growth" || a=="--face-size-distance") && i+4<argc) {
+                const int tag=number<int>(argv[++i]);
+                const auto h=number<double>(argv[++i]), band=number<double>(argv[++i]);
+                const auto value=number<double>(argv[++i]);
+                const bool distance=a=="--face-size-distance";
+                if (!std::isfinite(value) || (distance ? value<=0 : value<1))
+                    throw std::invalid_argument("invalid face sizing transition");
+                options.faceSizes.push_back({tag,h,distance?growth:value,band,distance?value:0.});
+                explicitFaceProfiles.insert(tag);
+                options.useSpatialSizing=true;
+            }
             else if(a=="--native-sizing")options.useSpatialSizing=true;
             else if(a=="--size-box"&&i+7<argc) {
                 const Vec3 lower{number<double>(argv[++i]),number<double>(argv[++i]),number<double>(argv[++i])};
@@ -784,7 +839,7 @@ int runNativeCadCli(int argc,char** argv) {
             else if(a=="--growth"&&i+1<argc) {
                 growth=number<double>(argv[++i]);
                 if(!std::isfinite(growth)||growth<1)throw std::invalid_argument("growth must be at least one");
-                for(auto& c:options.faceSizes)c.growth=growth;
+                for(auto& c:options.faceSizes) if(!explicitFaceProfiles.contains(c.faceTag)) c.growth=growth;
                 for(auto& c:options.sizeBoxes)c.growth=growth;
             }
             else if (a == "--dimension" && i + 1 < argc) { dimension = argv[++i]; explicitSelection = true; }
@@ -828,6 +883,12 @@ int runNativeCadCli(int argc,char** argv) {
             }
             else if (a == "--layer-growth" && i + 1 < argc) {
                 layers.growthRatio = number<double>(argv[++i]); layerSettings |= 4; explicitSelection = true;
+            }
+            else if (a == "--minimum-core-thickness" && i+1<argc) {
+                layers.minimumCoreThickness=number<double>(argv[++i]);
+                if (!(layers.minimumCoreThickness>0) || !std::isfinite(layers.minimumCoreThickness))
+                    throw std::invalid_argument("minimum core thickness must be positive and finite");
+                explicitSelection=true;
             }
             else if (a == "--fit-layers-to-gap") {
                 layers.fitLayersToGap = true; explicitSelection = true;

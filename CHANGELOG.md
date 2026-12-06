@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.6
+
+- Hold a local Tet4 target within a band around a trimmed STEP face, then grow to the global size by a ratio or over a specified distance. Save and replay the same profiles in a mesh recipe.
+- Reserve a minimum core thickness on supported wall-layer meshes. Fitting removes whole layers and reports the remaining clearance.
+- Generate conforming Hex8 meshes for rectangular STEP assemblies, including flush, corner and overhanging contacts, multi-body stacks, and two independently rotated pads on one plate. Report the area, shared faces and shared nodes of each contact. Preserve the original body and exposed face tags.
+- Generate all-Hex8 meshes for hollow circular STEP elbows with 90° and 180° bends. Preserve the original bore, outer wall, and both annular end faces.
+
+## 1.2.5 (local candidate)
+
+- Carry Prism6 layers across the tangent straight/arc/straight side walls of supported extruded rectangular elbows. Each CAD seam has a single shared set of mesh nodes.
+- Select either complete wall chain or both. Check the faceted bend against the requested chord and volume bounds and report the achieved normal height on each original CAD face.
+
+## 1.2.4 (local candidate)
+
+- Generate conforming Prism6 wall layers and Tet4 cores in supported planar ducts, including opposing sloping walls. Report achieved heights, growth and the minimum distance between the selected wall and its opposite.
+- Mesh rectilinear pockets and branch junctions with Tet4 and straight polygonal sweeps with Hex8 and Hex27.
+- Verify MDPA and supported VOL files against the native archive, including connectivity, element types and CAD groups.
+- Add original STEP regression cases, a process-isolated engineering benchmark and five independently timed native unit-test groups.
+
 ## 1.2.3
 
 - Export CAD-classified meshes as Kratos MDPA and a supported subset of Netgen VOL.

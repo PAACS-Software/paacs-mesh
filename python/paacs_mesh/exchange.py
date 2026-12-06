@@ -82,21 +82,24 @@ def publish_exchange(model, mesh, directory, *, format="mdpa", element_types=Non
         staging.mkdir()
         (staging / "source.step").write_bytes(source)
         mesh.write_archive(staging / "mesh.paacsmesh")
+        profile = {}
         if format == "mdpa":
-            mesh.write_mdpa(staging / output, element_types=element_types, condition_types=condition_types)
+            profile = {"element_types": dict(element_types or {}), "condition_types": dict(condition_types or {})}
+            mesh.write_mdpa(staging / output, **profile)
         else:
             mesh.write(staging / output)
-        if format in ("msh", "vtk"):
-            readback = mesh.verify_export(staging / output)
-            if not readback["verified"]:
-                raise WorkflowError("readback_failed", "The exported mesh differs from its native reference",
-                                    readback, stage="publication")
+        readback = mesh.verify_export(staging / output, **profile)
+        if not readback["verified"]:
+            raise WorkflowError("readback_failed", "The exported mesh differs from its native reference",
+                                readback, stage="publication")
         files = {name: {"bytes": (staging / name).stat().st_size,
                         "sha256": file_hash(staging / name)} for name in names}
         manifest = {"schema": _SCHEMA, "format": format, "units": report["units"], "files": files,
                     "source_sha256": model.source_sha256, "kernel_version": model.kernel_version,
                     "engine_version": _native.engine_version, "tag_scheme": TAG_SCHEME,
                     "cad_groups": groups, "intent_groups": intent_groups}
+        if format == "mdpa":
+            manifest["mdpa_types"] = profile
         manifest_bytes = (json_text(manifest) + "\n").encode("utf-8")
         (staging / "manifest.json").write_bytes(manifest_bytes)
         try:
@@ -108,7 +111,7 @@ def publish_exchange(model, mesh, directory, *, format="mdpa", element_types=Non
 
 
 def verify_exchange_bundle(directory, *, max_file_bytes=1 << 30):
-    """Check bundle file checksums and perform native VTK/MSH readback when applicable."""
+    """Check bundle file checksums and compare exported mesh records with the native archive."""
     maximum = integer(max_file_bytes, "max_file_bytes")
     root = Path(directory)
     manifest_path = root / "manifest.json"
@@ -134,9 +137,17 @@ def verify_exchange_bundle(directory, *, max_file_bytes=1 << 30):
     source_hash = files["source.step"]["sha256"]
     if source_hash != manifest.get("source_sha256"):
         raise ValueError("STEP checksum differs from source identity")
-    readback = None
-    if format in ("msh", "vtk"):
-        readback = _native.verify_export(root / "mesh.paacsmesh", root / output, max_bytes=maximum)
-        if not readback["verified"]:
-            raise ValueError(f"Bundle exchange readback failed: {readback['reason']}")
+    profile = {}
+    if "mdpa_types" in manifest:
+        profile = manifest["mdpa_types"]
+        if (format != "mdpa" or not isinstance(profile, dict)
+                or set(profile) != {"element_types", "condition_types"}
+                or any(not isinstance(table, dict) or
+                       any(not isinstance(key, str) or not isinstance(value, str) for key, value in table.items())
+                       for table in profile.values())):
+            raise ValueError("Invalid MDPA type profile")
+    readback = _native.verify_export(root / "mesh.paacsmesh", root / output, max_bytes=maximum, **profile)
+    if not readback["verified"]:
+        raise ValueError(f"Bundle exchange readback failed at {readback['issue_field']} "
+                         f"(record {readback['issue_record']}): {readback['reason']}")
     return {"verified": True, "format": format, "source_sha256": source_hash, "readback": readback}

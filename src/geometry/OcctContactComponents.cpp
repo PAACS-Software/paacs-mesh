@@ -272,7 +272,12 @@ NativeCadMeshOutcome buildOcctContactComponents(const OcctModel& original,const 
             if(bodies.size()>1){OcctContactAssemblyStrategy strategy;strategy.cuts=OcctContactCutPolicy::PrincipalFeatureAxes;strategy.radialCuts=2;
                 strategy.maximumAdaptiveCuts=16;strategy.maximumPieceWork=10000000;strategy.controlDeflectionOnAllSurfaces=true;
                 child=buildOcctContactAssembly(*local.model,request,strategy,value);
-            }else child=meshNativeCad(*local.model,request,value);
+            } else {
+                // Extracting a single solid must preserve the conforming assembly's
+                // front selection and the remaining assembly work budget.
+                request.useAdvancingInteriorFront = options.advancingInteriorFrontEnabled(count);
+                child = meshNativeCad(*local.model, request, value);
+            }
             component.finish(nativeCadMeshReasonName(child.reason));
             component.next("partition_assembly");
             budget.collect(child.validationWork);out.preparationSeconds+=child.preparationSeconds;out.generationSeconds+=child.generationSeconds;
@@ -476,7 +481,7 @@ NativeCadMeshOutcome buildOcctIndependentParts(const OcctModel& original,const N
             request.maximumValidationWork=std::min(options.geometry.maximumMeshingWork,budget.remaining()/(original.solids().size()-ordinal));request.geometry.maximumMeshingWork=request.maximumValidationWork;
             need(request.maximumValidationWork>0,"independent_parts_work_budget",NativeCadMeshReason::BudgetExceeded);request.maximumPrimitiveWorkingBytes=options.maximumPrimitiveWorkingBytes-live-snapshotReservation;
             // Selection identities are local only during the child call.
-            request.faceSizes.clear();for(const auto control:options.faceSizes){for(std::size_t t=1;t<tags[2].size();++t)if(tags[2][t]==control.faceTag)request.faceSizes.push_back({static_cast<int>(t),control.size,control.growth});}
+            request.faceSizes.clear();for(const auto control:options.faceSizes){for(std::size_t t=1;t<tags[2].size();++t)if(tags[2][t]==control.faceTag){ auto mapped=control; mapped.faceTag=static_cast<int>(t); request.faceSizes.push_back(mapped); }}
             // The clamp belongs to selected-face sizing. Unselected parts use
             // their unchanged global size and have no local field to clamp.
             if(request.faceSizes.empty())request.minimumSize=0;

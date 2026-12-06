@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "paacs/algo/GeometryMesher.hpp"
+#include "paacs/topo/ElementTraits.hpp"
 #include "paacs/algo/MappedHexMesher.hpp"
 #include "paacs/algo/Meshers.hpp"
 #include "paacs/algo/PreOcctMeshingCore.hpp"
@@ -496,6 +497,231 @@ std::uint64_t sourceBound(const Receipt &r, const FaceData &f, const GeometryMes
         throw Stop{GeometryReason::OutputBudget};
     return count;
 }
+using GridPoint = std::array<int, 3>;
+using Coordinates = std::array<double, 3>;
+Coordinates xyz(Vec3 point) {
+    return {point.x, point.y, point.z};
+}
+
+// Exact comparisons are intentional: this route never snaps a nearby plane or
+// discards a thin feature. Other charts continue through the existing mesher.
+bool rectangularFaces(const Receipt &r, Work &work) {
+    for (const auto &f : r.faces) {
+        work.tick();
+        if (f.face->kind() != geo::SurfaceKind::Plane || f.rings.size() != 1 ||
+            f.rings.front().size() != 4 || f.vertices.size() != 4)
+            return false;
+        std::array<std::set<double>, 3> coordinates;
+        for (const int id : f.edges) {
+            const auto *edge = r.view.edge(id);
+            if (edge->kind() != geo::CurveKind::Line)
+                return false;
+            const auto a = xyz(r.view.vertex(edge->startVertexTag())->position());
+            const auto b = xyz(r.view.vertex(edge->endVertexTag())->position());
+            if (int(a[0] != b[0]) + int(a[1] != b[1]) + int(a[2] != b[2]) != 1)
+                return false;
+            for (int d = 0; d < 3; ++d) {
+                coordinates[d].insert(a[d]);
+                coordinates[d].insert(b[d]);
+            }
+        }
+        std::array sizes{coordinates[0].size(), coordinates[1].size(), coordinates[2].size()};
+        std::sort(sizes.begin(), sizes.end());
+        if (sizes != std::array<std::size_t, 3>{1, 2, 2})
+            return false;
+    }
+    return true;
+}
+
+mesh::Mesh rectilinearTets(const Receipt &r, const GeometryMeshingOptions &o) {
+    std::uint64_t used = 0;
+    const auto tick = [&](std::uint64_t count = 1) {
+        if (count > o.maximumMeshingWork - used)
+            throw Stop{GeometryReason::MeshingBudget};
+        used += count;
+        cancelled(o);
+    };
+    std::array<std::vector<double>, 3> axes;
+    for (const auto *vertex : r.view.vs) {
+        const auto p = xyz(vertex->position());
+        for (unsigned d = 0; d < 3; ++d)
+            axes[d].push_back(p[d]);
+    }
+    GridPoint dims{};
+    std::uint64_t lattice = 1;
+    for (unsigned d = 0; d < 3; ++d) {
+        auto &cuts = axes[d];
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        std::vector<double> refined;
+        for (std::size_t j = 1; j < cuts.size(); ++j) {
+            const auto n = steps(cuts[j] - cuts[j - 1], r.report.targetSize);
+            tick(n);
+            if (refined.size() + n >= std::min<std::uint64_t>(o.maximumNodes, INT32_MAX))
+                throw Stop{GeometryReason::OutputBudget};
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const double x = std::lerp(cuts[j - 1], cuts[j], double(k) / n);
+                if (!refined.empty() && x <= refined.back())
+                    throw Stop{GeometryReason::InvalidTopology};
+                refined.push_back(x);
+            }
+        }
+        refined.push_back(cuts.back());
+        cuts.swap(refined);
+        dims[d] = static_cast<int>(cuts.size());
+        lattice = mul(lattice, cuts.size());
+    }
+    struct Site {
+        std::array<int, 3> face{-1, -1, -1};
+        mesh::Classification cls{};
+        Index id = kInvalidIndex;
+        bool material = false;
+    };
+    if (lattice > SIZE_MAX / sizeof(Site) ||
+        mul(lattice, sizeof(Site)) > o.maximumConversionWorkingBytes)
+        throw Stop{GeometryReason::OutputBudget};
+    tick(lattice);
+    std::vector<Site> grid(static_cast<std::size_t>(lattice));
+    const auto at = [&](GridPoint q) -> Site & {
+        return grid[(std::size_t(q[2]) * dims[1] + q[1]) * dims[0] + q[0]];
+    };
+    const auto locate = [&](int vertex) {
+        const auto p = xyz(r.view.vertex(vertex)->position());
+        GridPoint q{};
+        for (unsigned d = 0; d < 3; ++d) {
+            const auto where = std::lower_bound(axes[d].begin(), axes[d].end(), p[d]);
+            if (where == axes[d].end() || *where != p[d])
+                throw Stop{GeometryReason::InvalidTopology};
+            q[d] = static_cast<int>(where - axes[d].begin());
+        }
+        return q;
+    };
+    for (const auto &f : r.faces) {
+        auto lo = locate(*f.vertices.begin()), hi = lo;
+        for (int v : f.vertices) {
+            const auto q = locate(v);
+            for (int d = 0; d < 3; ++d) {
+                lo[d] = std::min(lo[d], q[d]);
+                hi[d] = std::max(hi[d], q[d]);
+            }
+        }
+        const int d = hi[0] == lo[0] ? 0 : hi[1] == lo[1] ? 1 : 2, u = (d + 1) % 3, v = (d + 2) % 3;
+        GridPoint q = lo;
+        for (q[v] = lo[v]; q[v] <= hi[v]; ++q[v])
+            for (q[u] = lo[u]; q[u] <= hi[u]; ++q[u]) {
+                tick();
+                auto &site = at(q);
+                site.cls = {2, f.face->tag()};
+                if (q[u] < hi[u] && q[v] < hi[v]) {
+                    if (site.face[d] >= 0)
+                        throw Stop{GeometryReason::InvalidTopology};
+                    site.face[d] = f.face->tag();
+                }
+            }
+    }
+    for (const auto *e : r.view.es) {
+        auto a = locate(e->startVertexTag()), b = locate(e->endVertexTag());
+        if (b < a)
+            std::swap(a, b);
+        const int d = a[0] != b[0] ? 0 : a[1] != b[1] ? 1 : 2;
+        for (; a[d] <= b[d]; ++a[d]) {
+            tick();
+            at(a).cls = {1, e->tag()};
+        }
+    }
+    for (const auto *v : r.view.vs)
+        at(locate(v->tag())).cls = {0, v->tag()};
+    const int nx = dims[0] - 1, ny = dims[1] - 1, nz = dims[2] - 1;
+    std::uint64_t occupied = 0, tiles = 0, nodes = 0;
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j) {
+            tick(dims[0]);
+            bool inside = false;
+            for (int i = 0; i <= nx; ++i) {
+                auto &site = at({i, j, k});
+                if (site.face[0] >= 0)
+                    inside = !inside;
+                if (i == nx && inside)
+                    throw Stop{GeometryReason::InvalidTopology};
+                if (i == nx || !inside)
+                    continue;
+                site.material = true;
+                ++occupied;
+                for (int z = 0; z < 2; ++z)
+                    for (int y = 0; y < 2; ++y)
+                        for (int x = 0; x < 2; ++x) {
+                            auto &id = at({i + x, j + y, k + z}).id;
+                            if (id == kInvalidIndex) {
+                                id = 0;
+                                ++nodes;
+                            }
+                        }
+            }
+        }
+    // A classified tile must separate matter from empty space on every axis,
+    // including the pocket floor and all coplanar CAD face subdivisions.
+    for (int k = 0; k <= nz; ++k)
+        for (int j = 0; j <= ny; ++j) {
+            tick(dims[0]);
+            for (int i = 0; i <= nx; ++i) {
+                const GridPoint q{i, j, k};
+                for (int d = 0; d < 3; ++d) {
+                    auto previous = q;
+                    --previous[d];
+                    const bool crossing = at(q).material != (q[d] > 0 && at(previous).material);
+                    if (crossing != (at(q).face[d] >= 0))
+                        throw Stop{GeometryReason::InvalidTopology};
+                    tiles += crossing;
+                }
+            }
+        }
+    const auto cells = add(mul(occupied, 6), mul(tiles, 2));
+    const auto conn = add(mul(occupied, 24), mul(tiles, 6));
+    limits(nodes, cells, bytes(nodes, cells, conn), o);
+    tick(add(nodes, cells));
+    mesh::Mesh result;
+    result.reserveAppend(nodes, cells, conn);
+    for (int k = 0; k <= nz; ++k)
+        for (int j = 0; j <= ny; ++j) {
+            tick(dims[0]);
+            for (int i = 0; i <= nx; ++i) {
+                auto &site = at({i, j, k});
+                if (site.id != kInvalidIndex)
+                    site.id = result.addNode(
+                        {axes[0][i], axes[1][j], axes[2][k]},
+                        site.cls.dim < 0 ? mesh::Classification{3, r.report.solidTag} : site.cls);
+            }
+        }
+    for (int k = 0; k < nz; ++k) {
+        cancelled(o);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                if (!at({i, j, k}).material)
+                    continue;
+                const auto id = [&](int x, int y, int z) { return at({i + x, j + y, k + z}).id; };
+                const std::array n{id(0, 0, 0), id(1, 0, 0), id(1, 1, 0), id(0, 1, 0),
+                                   id(0, 0, 1), id(1, 0, 1), id(1, 1, 1), id(0, 1, 1)};
+                constexpr int cycle[]{1, 2, 3, 7, 4, 5, 1};
+                for (int t = 0; t < 6; ++t)
+                    result.addCell(mesh::CellType::Tet4, {n[0], n[cycle[t]], n[cycle[t + 1]], n[6]},
+                                   {3, r.report.solidTag});
+                const std::array tags{at({i, j, k}).face[2],     at({i, j, k + 1}).face[2],
+                                      at({i, j, k}).face[1],     at({i + 1, j, k}).face[0],
+                                      at({i, j + 1, k}).face[1], at({i, j, k}).face[0]};
+                for (int f = 0; f < 6; ++f) {
+                    if (tags[f] < 0)
+                        continue;
+                    const auto &ring = topo::detail::kHexFaces[f];
+                    const auto q = [&](int slot) {
+                        return n[ring.v[(slot + (f >= 4 ? 1 : 0)) % 4]];
+                    };
+                    result.addCell(mesh::CellType::Tri3, {q(0), q(1), q(2)}, {2, tags[f]});
+                    result.addCell(mesh::CellType::Tri3, {q(0), q(2), q(3)}, {2, tags[f]});
+                }
+            }
+    }
+    return result;
+}
 std::vector<Receipt> analyze(const geo::Model &model, const GeometryMeshingOptions &o,
                              GeometryAnalysis &out) {
     validate(o);
@@ -511,7 +737,8 @@ std::vector<Receipt> analyze(const geo::Model &model, const GeometryMeshingOptio
         std::map<int, const GeometryBodyControl *> controls;
         for (const auto &c : o.bodyControls) {
             work.tick();
-            if (c.solidTag < 0 || c.sourceFaceTag < -1 || !(c.targetSize >= 0) ||
+            if ((c.quadrangulateSweepCap && (c.strategy != GeometryStrategy::LinearPrismSweep ||
+                                            c.elements != GeometryElements::Native)) || c.solidTag < 0 || c.sourceFaceTag < -1 || !(c.targetSize >= 0) ||
                 !std::isfinite(c.targetSize) || !(c.endToStartLayerWidthRatio > 0) ||
                 !std::isfinite(c.endToStartLayerWidthRatio) ||
                 !(c.maximumAdjacentLayerRatio >= 1) ||
@@ -670,10 +897,14 @@ std::vector<Receipt> analyze(const geo::Model &model, const GeometryMeshingOptio
                 throw Stop{GeometryReason::NoMatchingStrategy};
             if (r.report.strategy == GeometryStrategy::BoundaryConformingTet4)
                 r.report.layers = 0;
+            if (!sweep && r.requestedStrategy == GeometryStrategy::Auto && !r.control.spatialField &&
+                !r.control.tetRefinement.enabled && !o.usePlanarSurfaceRecovery &&
+                !o.edgeGeneralRecovery.enabled && rectangularFaces(r,work))
+                r.report.strategy = GeometryStrategy::RectilinearTet4;
             if (r.report.strategy == GeometryStrategy::MappedHex8)
                 estimateBlock(r, o);
             else if (r.report.strategy == GeometryStrategy::LinearPrismSweep) {
-                const auto n = sourceBound(r, r.faces[r.source], o);
+                const auto n = mul(sourceBound(r, r.faces[r.source], o), r.control.quadrangulateSweepCap ? 6 : 1);
                 const auto layers = r.report.layers;
                 r.report.estimatedNodes = mul(n, add(layers, 1));
                 r.report.estimatedCells =
@@ -682,7 +913,7 @@ std::vector<Receipt> analyze(const geo::Model &model, const GeometryMeshingOptio
                     r.report.estimatedCells = mul(r.report.estimatedCells, 3);
                 r.report.estimatedOutputBytes =
                     bytes(r.report.estimatedNodes, r.report.estimatedCells,
-                          mul(r.report.estimatedCells, 6));
+                          mul(r.report.estimatedCells, r.control.quadrangulateSweepCap ? 8 : 6));
                 // Conservative source estimates cap preparation, not the final
                 // output. Exact output budgets are checked after source build.
             } else {
@@ -754,6 +985,33 @@ mesh::Mesh sweepBody(Receipt &r, const GeometryMeshingOptions &o) {
     for (Index i = 0; i < surface.nodeCount(); ++i)
         if (map[static_cast<std::size_t>(i)] == 0)
             map[static_cast<std::size_t>(i)] = cap.addNode(surface.node(i), surface.nodeClass(i));
+    std::map<std::pair<Index, Index>, Index> midpoints;
+    std::map<std::pair<Index, Index>, mesh::Classification> boundaryEdges;
+    const mesh::Classification faceClass{2, face.face->tag()};
+    if (r.control.quadrangulateSweepCap) {
+        for (Index i = 0; i < surface.cellCount(); ++i) {
+            if (surface.cell(i).type != mesh::CellType::Line2)
+                continue;
+            const auto *c = surface.cellNodes(i);
+            boundaryEdges.emplace(std::minmax(map[c[0]], map[c[1]]), surface.cell(i).onEntity);
+        }
+    }
+    const auto addCapNode = [&](Vec3 point, mesh::Classification cls) {
+        if (static_cast<std::uint64_t>(cap.nodeCount()) >=
+            std::min(o.maximumSourcePoints, o.maximumNodes))
+            throw Stop{GeometryReason::OutputBudget};
+        return cap.addNode(point, cls);
+    };
+    const auto midpoint = [&](Index a, Index b) {
+        const auto edge = std::minmax(a, b);
+        const auto [it, inserted] = midpoints.try_emplace(edge, kInvalidIndex);
+        if (inserted) {
+            const auto found = boundaryEdges.find(edge);
+            it->second = addCapNode(cap.node(a) + (cap.node(b) - cap.node(a)) * .5,
+                                    found == boundaryEdges.end() ? faceClass : found->second);
+        }
+        return it->second;
+    };
     for (Index i = 0; i < surface.cellCount(); ++i)
         if (surface.cell(i).type == mesh::CellType::Tri3) {
             const auto *c = surface.cellNodes(i);
@@ -764,7 +1022,23 @@ mesh::Mesh sweepBody(Receipt &r, const GeometryMeshingOptions &o) {
                     .cross(cap.node(ids[2]) - cap.node(ids[0]))
                     .dot(r.report.sweep) < 0)
                 std::swap(ids[1], ids[2]);
-            (void)cap.addCell(mesh::CellType::Tri3, ids, {2, face.face->tag()});
+            if (!r.control.quadrangulateSweepCap) {
+                cap.addCell(mesh::CellType::Tri3, ids, faceClass);
+                continue;
+            }
+            cancelled(o);
+            if (static_cast<std::uint64_t>(cap.cellCount()) + 3 > o.maximumCells)
+                throw Stop{GeometryReason::OutputBudget};
+            const auto center =
+                addCapNode(cap.node(ids[0]) + ((cap.node(ids[1]) - cap.node(ids[0])) +
+                                               (cap.node(ids[2]) - cap.node(ids[0]))) /
+                                                  3.,
+                           faceClass);
+            const std::array mid{midpoint(ids[0], ids[1]), midpoint(ids[1], ids[2]),
+                                 midpoint(ids[2], ids[0])};
+            for (unsigned k = 0; k < 3; ++k)
+                cap.addCell(mesh::CellType::Quad4, {ids[k], mid[k], center, mid[(k + 2) % 3]},
+                            faceClass);
         }
     PreparedMixedSweepRequest request;
     request.layers = r.report.layers;
@@ -804,8 +1078,14 @@ mesh::Mesh sweepBody(Receipt &r, const GeometryMeshingOptions &o) {
                        b = map[static_cast<std::size_t>(c[1])];
             if (a < 0 || b < 0)
                 throw Stop{GeometryReason::SourceMeshingFailed};
-            request.sideEdgeClassifications.push_back(
-                {a, b, {2, r.sideFace.at(surface.cell(i).onEntity.tag)}});
+            const mesh::Classification side{2, r.sideFace.at(surface.cell(i).onEntity.tag)};
+            if (r.control.quadrangulateSweepCap) {
+                const auto middle = midpoints.at(std::minmax(a, b));
+                request.sideEdgeClassifications.push_back({a, middle, side});
+                request.sideEdgeClassifications.push_back({middle, b, side});
+            } else {
+                request.sideEdgeClassifications.push_back({a, b, side});
+            }
         }
     const auto n = static_cast<std::uint64_t>(cap.nodeCount()),
                tri = static_cast<std::uint64_t>(cap.cellCount()),
@@ -814,7 +1094,8 @@ mesh::Mesh sweepBody(Receipt &r, const GeometryMeshingOptions &o) {
     const auto nodes = mul(n, add(layers, 1)), wedges = mul(tri, layers), quads = mul(edge, layers),
                triangles = mul(tri, 2), cells = add(wedges, add(quads, triangles));
     limits(nodes, cells,
-           bytes(nodes, cells, add(mul(wedges, 6), add(mul(quads, 4), mul(triangles, 3)))), o);
+           bytes(nodes, cells, add(mul(wedges, r.control.quadrangulateSweepCap ? 8 : 6),
+                                   add(mul(quads, 4), mul(triangles, r.control.quadrangulateSweepCap ? 4 : 3)))), o);
     constructionWorkFloor(nodes, cells, o);
     mesh::Mesh result;
     const auto swept = generatePreparedMixedSweep(cap, request, result);
@@ -860,7 +1141,9 @@ mesh::Mesh generate(Receipt &r, const GeometryMeshingOptions &o) {
         r.report.enginePhase = static_cast<std::uint32_t>(made.phase);
         if (!made.published())
             throw Stop{GeometryReason::VolumeMeshingFailed};
-    } else if (r.report.strategy == GeometryStrategy::LinearPrismSweep)
+    } else if (r.report.strategy == GeometryStrategy::RectilinearTet4)
+        result = rectilinearTets(r, o);
+    else if (r.report.strategy == GeometryStrategy::LinearPrismSweep)
         result = sweepBody(r, o);
     else {
         auto ownership = buildModelBoundaryOwnershipProvider(r.view);
@@ -967,7 +1250,8 @@ mesh::Mesh generate(Receipt &r, const GeometryMeshingOptions &o) {
             throw Stop{GeometryReason::VolumeMeshingFailed};
     }
     if (r.control.elements == GeometryElements::Tet4 &&
-        r.report.strategy != GeometryStrategy::BoundaryConformingTet4) {
+        r.report.strategy != GeometryStrategy::BoundaryConformingTet4 &&
+        r.report.strategy != GeometryStrategy::RectilinearTet4) {
         ConvexToTetOptions conversion;
         conversion.maximumNodes = o.maximumNodes;
         conversion.maximumCells = o.maximumCells;
@@ -1142,6 +1426,8 @@ const char *geometryStrategyName(GeometryStrategy s) noexcept {
         return "linear_prism_sweep";
     case GeometryStrategy::BoundaryConformingTet4:
         return "constrained_tet4";
+    case GeometryStrategy::RectilinearTet4:
+        return "rectilinear_tet4";
     case GeometryStrategy::Unsupported:
         return "unsupported";
     }

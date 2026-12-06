@@ -1,39 +1,36 @@
-# PAACS Mesh 1.2.3
+# PAACS Mesh 1.2.6
 
-Version 1.2.3 adds mesh exchange for CAD-backed models.
-[Mesh exchange guide](docs/MESH_EXCHANGE.md)
+## Conforming Hex8 contact meshes
 
-- Kratos MDPA writes typed connectivity, including Hex27 in Kratos order,
-  and named CAD submodel parts. Clients can supply registered element and
-  condition types for the receiving application.
-- Netgen VOL writes the supported volume and boundary families with named
-  domains and face groups. The writer refuses unsupported orders and
-  interfaces before publishing.
-- Exchange bundles include the exact source STEP file, native archive,
-  chosen exchange file, units, provenance, CAD-to-export group mapping,
-  and per-file checksums.
-- Gmsh MSH 4.1 writes named physical groups and checks them during native
-  readback. Readback also supports earlier PAACS MSH files.
-- Python inspection VTK supports Quad9 and Hex27 and uses the mesh's actual
-  connectivity count to admit archive snapshots.
+Rectangular STEP solids can share a whole face or a partial contact patch.
+Supported layouts include overhanging pads, pads flush with an edge or corner,
+stacks with corresponding parallel edges, and two laterally separated pads
+turned independently on one plate face. In Python, select `family="hex"`,
+`method="mapped"` and `assembly="conforming"`. The interface rows identify the body and
+face tags, patch area, shared quads and distinct shared nodes.
+The same interface areas and node counts can be checked in the saved archive.
+Gaps that disconnect an intended contact and material overlaps are refused.
+At a 0.7 mm target size, smoothing raised the minimum Hex8 quality scores on
+the two independently turned pad fixtures from 0.0882 and 0.0448 to 0.1557
+and 0.1583. Their contact areas remain 3 and 11/6 mm².
 
-## Compatibility and release checks
+## Hollow circular elbows
 
-The source, SDK, CLI and Python distribution use version `1.2.3`. Rebuild
-downstream C++ applications with matching headers, libraries and toolchain.
-The optional OCCT adapter provides STEP support and the C bridge uses ABI v1.
+Imported quarter-turn and half-turn pipe walls can be meshed with linear Hex8
+cells. Select `family="hex"` on a single hollow circular elbow solid. The
+surface mesh retains the bore, outer wall, and both annular STEP face tags.
+The geometry checks distinguish the two coplanar ends of a 180° return bend.
 
-The Python release targets regular 64-bit CPython 3.12–3.15 on Windows
-x64/ARM64, Linux x64/ARM64 with glibc 2.28 or newer, and macOS ARM64 with a
-minimum of macOS 15. PyPI publication requires fresh qualification of the
-tagged source, including 20 wheels and 28 independent installations. The
-matching GitHub release carries the qualification and publication receipts.
-[Python compatibility](docs/PYTHON_COMPATIBILITY.md) · [Publication gates](docs/PYPI_RELEASE.md)
+## Sizing and wall layers
 
-Native STEP meshing remains a preview with documented limits on geometry
-coverage. The staged Python pipeline introduced in 1.2.1 continues to
-support uniform sizing and native conforming Tet4 construction on one original
-solid. [Native CAD guide](docs/NATIVE_CAD.md) · [Pipeline guide](docs/PIPELINE.md)
+Selected-face refinement supports a growth ratio, a fixed transition distance and an optional constant-size band. The requested field is capped at the global mesh size. Both the native and Python CLIs accept profiles, and Python exposes the target at a specified distance.
 
-[1.2.2 release notes](https://github.com/PAACS-Software/paacs-mesh/blob/v1.2.2/RELEASE_NOTES.md)
-· [Changelog](CHANGELOG.md)
+Wall layers accept a minimum core thickness in millimetres. The mesher reports the achieved clearance and preserves the requested first layer height when fitting whole layers. See the [CAD controls and examples](docs/CAD_MESH_SELECTION.md#feature-refinement).
+
+## Changes in 1.2.5
+
+The wall-layer method accepts a constant-width rectangular elbow with two straight leads tangent to concentric circular side walls. Select the three CAD faces along one side or the six faces covering both sides. The mesh retains the original face groups, uses shared nodes across the seams, and joins the Prism6 stacks to a Tet4 core.
+
+The method checks the curve tessellation against the requested chord error and the completed volume against the source CAD. Changing the first height, growth, layer count or fit-to-gap option uses the same controls as a planar duct. A partial wall chain or an unsupported corner returns a refusal.
+
+The project-authored [STEP examples](tests/fixtures/cad/engineering/README.md) exercise 45-, 90- and 180-degree turns, an obliquely rotated quarter-turn, and a non-tangent lead that must be refused. See the [CAD mesh choices](docs/CAD_MESH_SELECTION.md) for the supported input topology and settings. Publication requires fresh qualification on the [release matrix](docs/PYPI_RELEASE.md).

@@ -29,9 +29,19 @@ receipt = pm.verify_exchange_bundle("handoff")
 ```
 
 Select `mdpa`, `vol`, `msh`, or `vtk` for the exchange file. The reader
-rechecks every member against the manifest and compares VTK and MSH
-exports with the native archive. For MDPA and VOL it verifies file checksums.
-The recipient's reader provides the independent format and element check.
+rechecks each file checksum and reads the PAACS-emitted records in all four
+formats against the native archive. MDPA checks coordinates, ordered
+connectivity, properties and submodel-part membership. Registered type overrides
+are checked for compatible names and node counts. Registration in a downstream
+application is tested separately. VOL also checks dense domain and boundary
+names, face descriptors and the oriented inside/outside domain pair.
+New MDPA bundles record the requested element and condition names and check
+them on readback. For a standalone MDPA or an older bundle the archive records
+connectivity and CAD classes. Supply the expected profile to
+`mesh.verify_export(path, element_types=..., condition_types=...)` to check
+the solver type names, or pass `element_types={}` for the defaults.
+Use the verify-export command for a standalone comparison. A failure identifies
+the field and, when applicable, the reference record.
 
 ## Kratos MDPA
 
@@ -77,5 +87,15 @@ paacs-cad-mesh part.step 0.5 part.mdpa --native-cad --output-format mdpa
 paacs-cad-mesh part.step 0.5 part.vol --native-cad --output-format vol
 ```
 
-Kratos and Netgen can be installed separately for interoperability validation.
+The optional reader tests run in separate Kratos and Netgen Python environments.
+Each test drives the native CAD CLI and opens its output with the receiving library.
+
+```sh
+python tests/kratos_engineering_mdpa.py --cli /path/to/paacs-cad-mesh
+python tests/netgen_vol_acceptance.py --cli /path/to/paacs-cad-mesh
+```
+
+The Kratos test checks imported cell families, sampled Jacobians, material
+volumes, and boundary condition membership. The Netgen test compares ordered
+connectivity, CAD names, interface domains, and mapped points against the archive.
 The PAACS writers are implemented under the project's MPL 2.0 license.

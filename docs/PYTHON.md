@@ -350,6 +350,12 @@ per-control value overrides it:
 wall = pm.FaceSize(tag=1, size=0.16, growth=1.25)
 ```
 
+To hold a target over a band and reach the global size over a fixed distance,
+use `pm.FaceSize(tag=1, size=.17, fine_band=.1, transition_distance=1.1)`.
+Here the field stays at .17 mm through .1 mm and reaches the global size
+at 1.2 mm from the trimmed face. Use `control.target_at_distance(d, global_size)`
+to preview a profile. See [feature refinement](CAD_MESH_SELECTION.md#feature-refinement).
+
 Growth must be at least 1. It sets the distance-based transition from a fine
 control to the global size, rather than a strict adjacent-cell size ratio.
 **Growth 1 extends that control's fine size throughout the domain.** Sizes remain

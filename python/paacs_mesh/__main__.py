@@ -148,11 +148,16 @@ def _legacy(argv):
     parser.add_argument("--layer-count", type=int)
     parser.add_argument("--layer-growth", type=float)
     parser.add_argument("--fit-layers-to-gap", action="store_true",
-                        help="allow fewer complete layers on a uniform annular gap")
+                        help="fit complete layers within the available gap and minimum core thickness")
     parser.add_argument("--recovery", choices=("standard", "advanced"), default="standard")
     parser.add_argument("--assembly", choices=("preserve_parts", "conforming"), default="preserve_parts")
     parser.add_argument("--face-size", nargs=2, action="append", default=[],
                         metavar=("TAG", "SIZE"), help="refine a CAD face; repeat for more faces")
+    parser.add_argument("--face-size-distance", nargs=4, action="append", default=[],
+                        metavar=("TAG", "SIZE", "FINE_BAND", "DISTANCE"), help="blend to global size over DISTANCE mm")
+    parser.add_argument("--face-size-growth", nargs=4, action="append", default=[],
+                        metavar=("TAG", "SIZE", "FINE_BAND", "RATIO"), help="grow from the fine band up to global size")
+    parser.add_argument("--minimum-core-thickness", type=float, help="minimum remaining wall-layer core in mm")
     parser.add_argument("--size-box", nargs=7, type=float, action="append", default=[],
                         metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1", "SIZE"),
                         help="refine inside a box in mm; repeat for more regions")
@@ -194,6 +199,10 @@ def _legacy(argv):
         with _native_output_to_stderr():
             model = read_step(args.input)
             face_sizes = [FaceSize(tag=int(tag), size=float(size)) for tag, size in args.face_size]
+            face_sizes.extend(FaceSize(int(t), float(h), fine_band=float(b), transition_distance=float(d))
+                              for t, h, b, d in args.face_size_distance)
+            face_sizes.extend(FaceSize(int(t), float(h), fine_band=float(b), growth=float(g))
+                              for t, h, b, g in args.face_size_growth)
             volume_controls = [BoxSize(lower=tuple(box[:3]), upper=tuple(box[3:6]), size=box[6])
                                for box in args.size_box]
             mesh = model.mesh(args.size, recovery=args.recovery, assembly=args.assembly,
@@ -218,7 +227,7 @@ def _legacy(argv):
                               target_face=args.target_face, divisions=args.divisions, grading=args.grading,
                               wall_faces=args.wall_face, first_layer_height=args.first_layer_height,
                               layer_count=args.layer_count, layer_growth=args.layer_growth,
-                              fit_layers_to_gap=args.fit_layers_to_gap,
+                              fit_layers_to_gap=args.fit_layers_to_gap, minimum_core_thickness=args.minimum_core_thickness,
                               construction_effort=args.construction_effort,
                               **{name: getattr(args, name) for name in _CONSTRUCTION_LIMITS})
             if args.bundle_format is None:
@@ -258,13 +267,15 @@ def _command_parser(command):
             parser.description = "Recheck the topology and whole-element Jacobians of a saved volume mesh."
             parser.add_argument("--require-boundary", action="store_true",
                                 help="require explicit faces for the entire exterior")
+            parser.add_argument("--interfaces", action="store_true",
+                                help="measure shared faces between tagged bodies in linear meshes")
             parser.add_argument("--max-temporary-bytes", type=_resource_cap, default=512 << 20)
         else:
-            parser.description = "Compare a PAACS VTK or MSH export to its native archive."
-            parser.add_argument("exchange", type=Path, help="PAACS .vtk or .msh export")
+            parser.description = "Compare a PAACS VTK, MSH, MDPA or VOL export to its native archive."
+            parser.add_argument("exchange", type=Path, help="PAACS .vtk, .msh, .mdpa or .vol export")
             parser.add_argument("--volume-only", action="store_true", help="expect a volume-only VTK export")
     elif command == "verify-bundle":
-        parser.description = "Verify exchange bundle checksums and perform VTK/MSH mesh readback."
+        parser.description = "Verify exchange bundle checksums and compare the exchange mesh with its native archive."
         parser.add_argument("directory", type=Path, help="exchange bundle directory")
         parser.add_argument("--max-bytes", type=_resource_cap, default=1 << 30,
                             help="maximum encoded size of each input file")
@@ -474,6 +485,7 @@ def _advanced(command, argv):
         if command in ("audit", "verify-export"):
             if command == "audit":
                 report = audit_archive(args.archive, require_boundary=args.require_boundary,
+                                       interfaces=args.interfaces,
                                        max_bytes=args.max_bytes, max_temporary_bytes=args.max_temporary_bytes)
                 accepted = report["valid"]
             else:

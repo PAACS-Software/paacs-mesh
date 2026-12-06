@@ -22,16 +22,16 @@ class OcctSpatialSizing {
 public:
     OcctSpatialSizing(const OcctModel& model, const NativeCadMeshOptions& options,
                       sizing::RegionSizeField boxes)
-        : model_(model), boxes_(std::move(boxes)) {
+        : model_(model), boxes_(std::move(boxes)), global_(options.geometry.targetSize) {
         faces_.reserve(options.faceSizes.size());
         for (const auto& control : options.faceSizes) {
             Bnd_Box bounds;
             BRepBndLib::AddOptimal(OcctModelAccess::face(model, control.faceTag), bounds, false, true);
             Vec3 lower{}, upper{};
             bounds.Get(lower.x, lower.y, lower.z, upper.x, upper.y, upper.z);
-            faces_.push_back({control.faceTag, lower, upper,
-                std::max(options.minimumSize, control.size),
-                2 * (1 - 2 / (control.growth + 1))});
+            auto effective = control;
+            effective.size = std::max(control.size, options.minimumSize);
+            faces_.push_back({effective, lower, upper});
         }
     }
 
@@ -41,9 +41,9 @@ public:
     double eval(Vec3 point, int onFace = -1) const {
         auto h = boxes_.eval(point);
         for (const auto& face : faces_) {
-            if (face.size >= h) continue;
-            if (face.tag == onFace || face.slope == 0.) {
-                h = face.size;
+            if (face.control.size >= h) continue;
+            if (face.control.faceTag == onFace || (face.control.growth == 1 && face.control.transitionDistance == 0)) {
+                h = face.control.size;
                 continue;
             }
             const auto separation = [](double p, double lo, double hi) {
@@ -52,11 +52,11 @@ public:
             const auto lowerBound = std::hypot(separation(point.x, face.lower.x, face.upper.x),
                 separation(point.y, face.lower.y, face.upper.y),
                 separation(point.z, face.lower.z, face.upper.z));
-            if (face.size + face.slope * lowerBound >= h) continue;
+            if (face.control.targetAtDistance(lowerBound, global_) >= h) continue;
             Vec3 closest;
-            if (!closestPointOnOcctFace(model_, face.tag, point, closest))
+            if (!closestPointOnOcctFace(model_, face.control.faceTag, point, closest))
                 throw std::runtime_error("native sizing could not project onto the selected trimmed face");
-            h = std::min(h, face.size + face.slope * (point - closest).norm());
+            h = std::min(h, face.control.targetAtDistance((point - closest).norm(), global_));
         }
         return h;
     }
@@ -69,32 +69,32 @@ public:
         const auto center=lower+(upper-lower)*.5;
         const auto radius=(upper-lower).norm()*.5;
         for (const auto& face:faces_) {
-            if (face.size>=h) continue;
-            if (face.slope==0.) {h=face.size;continue;}
+            if (face.control.size>=h) continue;
+            if (face.control.growth==1 && face.control.transitionDistance==0) {h=face.control.size;continue;}
             const auto gap=[](double a,double b,double c,double d) {
                 return std::max({0.,a-d,c-b});
             };
             auto distance=std::hypot(gap(lower.x,upper.x,face.lower.x,face.upper.x),
                 gap(lower.y,upper.y,face.lower.y,face.upper.y),
                 gap(lower.z,upper.z,face.lower.z,face.upper.z));
-            if (face.size+face.slope*distance>=h) continue;
+            if (face.control.targetAtDistance(distance, global_)>=h) continue;
             Vec3 closest;
-            if (!closestPointOnOcctFace(model_,face.tag,center,closest))
+            if (!closestPointOnOcctFace(model_,face.control.faceTag,center,closest))
                 throw std::runtime_error("native sizing could not bound the selected trimmed face");
             distance=std::max(distance,std::max(0.,(center-closest).norm()-radius));
-            h=std::min(h,face.size+face.slope*distance);
+            h=std::min(h,face.control.targetAtDistance(distance, global_));
         }
         return h;
     }
 
 private:
     struct Face {
-        int tag;
+        CadFaceSizeControl control;
         Vec3 lower, upper;
-        double size, slope;
     };
     const OcctModel& model_;
     sizing::RegionSizeField boxes_;
+    double global_;
     std::vector<Face> faces_;
 };
 }
