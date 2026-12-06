@@ -138,7 +138,8 @@ if(PAACS_WITH_OCCT)
         src/geometry/CadBoundaryExport.cpp
         src/geometry/OcctModel.cpp src/geometry/OcctPreview.cpp src/geometry/OcctMesher.cpp src/geometry/OcctBoundary.cpp src/geometry/OcctStarMesher.cpp
         src/geometry/OcctPartition.cpp src/geometry/OcctTrimTolerance.cpp src/geometry/OcctPartitionMesher.cpp src/geometry/OcctContactCylinder.cpp
-        src/geometry/OcctBoxContact.cpp src/geometry/OcctNativeValidation.cpp src/geometry/OcctQueryContext.cpp
+        src/geometry/OcctBoxContact.cpp src/geometry/OcctPadContact.cpp src/geometry/OcctPadGrid.cpp
+        src/geometry/OcctNativeValidation.cpp src/geometry/OcctQueryContext.cpp
         src/geometry/OcctContactAssembly.cpp src/geometry/OcctContactComponents.cpp src/geometry/OcctNativeSweep.cpp
         src/geometry/OcctPairedShell.cpp src/geometry/OcctRecoveryMesher.cpp src/geometry/OcctPlcFrontRecovery.cpp src/geometry/OcctFrontMesher.cpp
         src/geometry/OcctWireRefinement.cpp src/geometry/OcctFacetRefinement.cpp

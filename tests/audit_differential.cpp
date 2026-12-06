@@ -160,6 +160,38 @@ void randomized(const mesh::Mesh &base) {
             require(mesh::auditLinearVolumeBoundary(m).valid, "permutation changed validity");
     }
 }
+void taggedInterfaces() {
+    mesh::Mesh assembly;
+    for (Vec3 p : {Vec3{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}, {0,0,-1}, {0,-1,0}})
+        (void)assembly.addNode(p);
+    (void)assembly.addCell(mesh::CellType::Tet4, {0,1,2,3}, {3,7});
+    (void)assembly.addCell(mesh::CellType::Tet4, {0,2,1,4}, {3,4});
+    (void)assembly.addCell(mesh::CellType::Tet4, {0,1,3,5}, {3,9});
+    // A coincident copy with independent node IDs has no shared faces.
+    for (Index i = 0; i < 4; ++i) (void)assembly.addNode(assembly.node(i));
+    (void)assembly.addCell(mesh::CellType::Tet4, {6,7,8,9}, {3,12});
+    mesh::LinearVolumeAuditLimits limits;
+    limits.collectBodyInterfaces = true;
+    auto audit = mesh::auditLinearVolumeBoundary(assembly, limits);
+    require(audit.complete && audit.bodyInterfacesMeasured && audit.bodyInterfaces.size() == 2,
+            "tagged node incidence distinguishes separate coincident cells");
+    require(audit.bodyInterfaces[0].bodyTags == std::array{4,7} &&
+            audit.bodyInterfaces[1].bodyTags == std::array{7,9}, "ordered pairs at a shared edge");
+    for (const auto& row : audit.bodyInterfaces)
+        require(row.sharedFaces == 1 && row.sharedNodes == 3 && row.oppositeFaces == 1 &&
+                row.area == .5, "triangular interface measurements");
+    limits.maximumTemporaryBytes = audit.temporaryBytes;
+    require(mesh::auditLinearVolumeBoundary(assembly, limits).bodyInterfacesMeasured, "reported interface budget suffices");
+    limits.maximumTemporaryBytes = mesh::auditLinearVolumeBoundary(assembly).temporaryBytes;
+    audit = mesh::auditLinearVolumeBoundary(assembly, limits);
+    require(audit.budgetExceeded && !audit.bodyInterfacesMeasured, "interface storage charged to audit budget");
+    auto* second = const_cast<Index*>(assembly.cellNodes(1));
+    std::swap(second[1], second[2]);
+    limits.maximumTemporaryBytes = mesh::LinearVolumeAuditLimits{}.maximumTemporaryBytes;
+    audit = mesh::auditLinearVolumeBoundary(assembly, limits);
+    require(audit.inconsistentOrientation == 1 && audit.bodyInterfaces[0].oppositeFaces == 0,
+            "same-facing neighbors reported on the affected pair");
+}
 void targeted(const mesh::Mesh &base) {
     compare(base);
     require(mesh::auditLinearVolumeBoundary(base).valid, "mixed fixture validity");
@@ -236,6 +268,7 @@ void targeted(const mesh::Mesh &base) {
 int main() {
     try {
         const auto m = mixed();
+        taggedInterfaces();
         targeted(m);
         randomized(m);
         std::cout << checks << " exact audit differential and resource checks passed\n";

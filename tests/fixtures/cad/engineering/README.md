@@ -65,7 +65,84 @@ compares two local profiles with global coarse and fine meshes in each placement
 Run `paacs-occt-corpus --contact-pad PATH.step` to generate `contact_pad.step`.
 A 2 × 1 × 1 mm pad sits on the central portion of a 6 × 4 × 1 mm plate.
 The two solids have 26 mm³ of material and a 2 mm² mating patch.
-PAACS identifies the face contact and audits the parts independently.
-A conforming mapped request returns `unresolved_body_interface` because the
-plate face spans beyond the pad. This fixture is a reference for future
-partial-face imprinting and shared-node checks.
+At a 0.7 mm target the conforming mapped Hex8 mesh shares six interface
+quads and keeps the remaining 22 mm² of the plate face on the exterior.
+The partial-face regression measures the archived cells directly, then
+moves the pad STEP occurrence above and below the plate to test gaps and
+overlaps. Run `python -m unittest discover -s python/tests -p test_partial_face_hex.py`.
+
+`paacs-occt-corpus --flush-pads DIR` writes `flush_edge_pad.step` and
+`flush_corner_pad.step`. The first places the pad at x=0, y=1 mm on the
+plate. The second places its lower corner at x=4, y=3 mm, so its upper
+corner reaches both plate edges. The regressions reimport both STEP files
+and displaced copies with 0.01 mm and 0.00000001 mm gaps and overlaps.
+
+`paacs-occt-corpus --overhang-pads DIR` writes two original assemblies
+with the same plate and pad dimensions. Both pads start at x=5 mm on the
+plate's z=1 mm face and extend 1 mm past its x=6 mm edge.
+
+| STEP fixture | Pad y range (mm) | Contact (mm²) | Exposed plate top (mm²) | Exposed pad underside (mm²) |
+|---|---|---:|---:|---:|
+| `overhang_edge_pad.step` | 1 to 2 | 1 | 23 | 1 |
+| `overhang_corner_pad.step` | 3.5 to 4.5 | 0.5 | 23.5 | 1.5 |
+
+## Multi-body rectangular contact
+
+`paacs-occt-corpus --multi-pads DIR` writes two STEP assemblies, each with
+three original solids. Both start with an 8 × 5 × 1 mm plate.
+
+| STEP fixture | First contact | Second contact | Pair with zero shared nodes |
+|---|---|---|---|
+| `two_unequal_pads.step` | Plate and 2 × 1.5 mm pad, 3 mm² | Plate and 3 × 2 mm pad, 6 mm² | The two pads, separated by 1 mm |
+| `three_body_stack.step` | Plate and 4 × 3 mm middle block, 12 mm² | Middle block and 2 × 1.5 mm cap, 3 mm² | The plate and cap, separated by 1 mm |
+
+The partial-face regression measures both interfaces from saved Hex8 node IDs,
+including each contact perimeter. It also moves the last STEP occurrence to
+test a gap and a penetration while the other contact stays in place.
+
+`paacs-occt-corpus --rotated-multi-pads DIR` writes
+`rotated_two_unequal_pads.step` and `rotated_three_body_stack.step`.
+It rotates the same solids by 0.61 radians about the line through
+(2, −3, 5) mm in the direction (1, 2, −3). The rotation is baked into the
+STEP boundary geometry. At target sizes of 0.5, 0.7 and 10 mm the Python
+regression compares the saved meshes after undoing this rotation. It checks
+the position of every node, each Hex8 cell and shared face, per-pair contact
+areas, and the minimum, mean, median and percentiles of element quality.
+Run `python -m unittest discover -s python/tests -p test_rotated_hex_assemblies.py`.
+
+## Independently rotated pad
+
+`paacs-occt-corpus --turned-pads DIR` writes a 6 × 4 × 1 mm plate and a
+2 × 1 × 1 mm pad with its long edge along (4/5, 3/5, 0). Both fixtures
+place the pad on the z=1 mm face with a base corner at y=1 mm.
+
+| STEP fixture | Base corner x (mm) | Contact (mm²) | Exposed plate top (mm²) | Exposed pad underside (mm²) |
+|---|---:|---:|---:|---:|
+| `turned_supported_pad.step` | 2 | 2 | 22 | 0 |
+| `turned_overhanging_pad.step` | 4.8 | 11/6 | 133/6 | 1/6 |
+
+In the second fixture a corner extends 0.4 mm beyond x=6 mm. The exposed
+triangle has perpendicular legs of 0.4/(4/5) and 0.4/(3/5) mm, leaving a
+five-sided contact. Run
+`python -m unittest discover -s python/tests -p test_turned_pad_hex.py`
+to check the saved mesh against these areas and verify which nodes are shared.
+
+## Two independently rotated pads
+
+`paacs-occt-corpus --two-turned-pads PATH` writes `two_turned_pads.step`.
+The plate spans [0, 8] × [0, 5] mm. Each pad starts at z=1 mm and extends
+1 mm above the plate. Their opposite rotation angles are ±atan(3/4).
+
+| Pad footprint (mm) | Base corner (x, y) in mm | Long-edge direction | Contact (mm²) | Exposed underside (mm²) |
+|---|---|---|---:|---:|
+| 2 × 1.5 | (1, 2) | (4/5, −3/5) | 3 | 0 |
+| 2 × 1 | (6.8, 1) | (4/5, 3/5) | 11/6 | 1/6 |
+
+The pads occupy disjoint x ranges, [1, 3.5] and [6.2, 8.4] mm. The plate
+has 211/6 mm² of exposed top face. The turned-pad regression checks both
+contact areas, perimeter nodes, exterior face tags, and separation between
+the pads from the saved Hex8 connectivity. A second STEP placement rotates
+only the supported pad about its base corner to −atan(5/12), preserving both
+contact areas with different angle magnitudes. The regression also moves each
+pad in turn to test gaps and penetrations and moves the second pad sideways to
+test a collision between the pads.
